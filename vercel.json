@@ -9,6 +9,14 @@
       "dest": "/api/gemini/extract-quiz.ts"
     },
     {
+      "src": "/api/storage/sync",
+      "dest": "/api/storage/sync.ts"
+    },
+    {
+      "src": "/api/tts",
+      "dest": "/api/tts.ts"
+    },
+    {
       "src": "/api/(.*)",
       "dest": "/api/$1"
     },

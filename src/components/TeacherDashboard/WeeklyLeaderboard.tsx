@@ -82,6 +82,16 @@ export const WeeklyLeaderboard: React.FC = () => {
     }
   }, [selectedWeek]);
 
+  useEffect(() => {
+    const onHydrated = () => {
+      setRefreshTick((t) => t + 1);
+    };
+    window.addEventListener('classroom-storage-hydrated', onHydrated);
+    return () => {
+      window.removeEventListener('classroom-storage-hydrated', onHydrated);
+    };
+  }, []);
+
   const handleSelectStatsClass = (cid: string) => {
     setSelectedClassId(cid);
     setActiveClassId(cid);

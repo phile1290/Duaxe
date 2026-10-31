@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
 import { useGameStore } from '../../store/gameStore';
 import { QuizSet, Question, SubjectType } from '../../types';
-import { extractQuizWithGemini, normalizeQuestionVisuals } from '../../services/geminiClientService';
+import {
+  extractQuizWithGemini,
+  normalizeQuestionVisuals,
+  stripOptionPrefix,
+} from '../../services/geminiClientService';
 import { ALLOWED_SUBJECTS } from '../../services/classroomStorageService';
 import {
   QuestionVisualIllustration,
@@ -91,7 +95,7 @@ export const AiQuizGenerator: React.FC = () => {
         );
         setIsErrorStatus(false);
         setStatusMessage(
-          `Đã tạo thành công bộ ${result.questions.length} câu hỏi có chiều sâu môn ${subject} (Khối ${grade}) bám sát bài "${resolvedUpperTitle}" bằng Model ổn định (gemini-2.5-flash)!`
+          `Đã tạo thành công bộ ${result.questions.length} câu hỏi có chiều sâu môn ${subject} (Khối ${grade}) bám sát bài "${resolvedUpperTitle}" bằng Model gemini-3-flash-preview!`
         );
       } else {
         setIsErrorStatus(true);
@@ -422,7 +426,7 @@ export const AiQuizGenerator: React.FC = () => {
                         >
                           {uniformOpts && (
                             <OptionVisualIllustration
-                              optionText={opt}
+                              optionText={stripOptionPrefix(opt)}
                               visualSpec={uniformOpts[oIdx]}
                               optionSvg={q.optionSvgs?.[oIdx]}
                               optionIndex={oIdx}
@@ -434,7 +438,7 @@ export const AiQuizGenerator: React.FC = () => {
                             <span className="w-5 h-5 rounded-md bg-white/10 flex items-center justify-center font-bold text-[10px]">
                               {String.fromCharCode(65 + oIdx)}
                             </span>
-                            <span className="truncate">{opt}</span>
+                            <span className="truncate">{stripOptionPrefix(opt)}</span>
                           </div>
                         </div>
                       ))}

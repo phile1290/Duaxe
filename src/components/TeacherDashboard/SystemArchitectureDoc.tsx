@@ -25,7 +25,7 @@ export const SystemArchitectureDoc: React.FC = () => {
 │   ├── game/                         # Dual-Screen Classroom Game View
 │   └── api/                          # Serverless Route Handlers
 │       └── gemini/
-│           └── extract-quiz.ts       # Gemini 3.8 Flash PDF RAG Extractor
+│           └── extract-quiz.ts       # Gemini 3 Flash Preview (gemini-3-flash-preview) PDF RAG Extractor
 ├── components/
 │   ├── ClassroomGame/
 │   │   ├── ChickPickerArena.tsx      # Bà Già Chống Gậy Bắt Gà Con (Lượt ngẫu nhiên)

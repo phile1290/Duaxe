@@ -2,13 +2,51 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { GoogleGenAI, Type } from '@google/genai';
 
 /**
- * Danh sách Model Gemini ổn định và chính xác nhất (ưu tiên số 1: gemini-2.5-flash).
+ * Sử dụng duy nhất Model Gemini 3 Flash Preview (gemini-3-flash-preview) cho toàn bộ chức năng của ứng dụng
+ * theo đúng yêu cầu (tuyệt đối không sử dụng model gemini 2.5).
  */
-const STABLE_GEMINI_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-3-flash-preview',
-  'gemini-2.0-flash',
-];
+const STABLE_GEMINI_MODELS = ['gemini-3-flash-preview'];
+
+function stripOptionPrefixServer(rawOption: string): string {
+  let text = String(rawOption || '')
+    .normalize('NFC')
+    .trim();
+  if (!text) return '';
+
+  for (let i = 0; i < 3; i++) {
+    const next = text
+      .replace(
+        /^(?:(?:đáp\s*án|phương\s*án|lựa\s*chọn|câu)\s*)?(?:[\(\[\{]?\s*[A-Da-d]\s*[\)\]\}]?\s*[\.\:\)\-\/–—]+|[\(\[\{][A-Da-d][\)\]\}]\s+)\s*/i,
+        ''
+      )
+      .trim();
+    if (next && next !== text) {
+      text = next;
+    } else {
+      break;
+    }
+  }
+  return text;
+}
+
+function sanitizeQuestionsArrayServer(questions: any[]): any[] {
+  if (!Array.isArray(questions)) return [];
+  return questions.map((q) => {
+    if (!q || typeof q !== 'object') return q;
+    const rawQ = String(q.question || '')
+      .normalize('NFC')
+      .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)-]?\s*/i, '')
+      .trim();
+    const cleanOptions = Array.isArray(q.options)
+      ? q.options.map((opt: any) => stripOptionPrefixServer(String(opt || '')))
+      : q.options;
+    return {
+      ...q,
+      question: rawQ || q.question,
+      options: cleanOptions,
+    };
+  });
+}
 
 function analyzeServerGeminiError(errOrMsg: any): {
   isQuotaError: boolean;
@@ -58,7 +96,7 @@ function analyzeServerGeminiError(errOrMsg: any): {
   return {
     isQuotaError: false,
     isAuthError: false,
-    message: raw || 'Lỗi xử lý Gemini API trên Vercel Serverless Function',
+    message: raw || 'Lỗi xử lý Gemini API (gemini-3-flash-preview) trên Vercel Serverless Function',
   };
 }
 
@@ -81,6 +119,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const {
+      action,
       lessonTitle = 'Bài 1',
       subject = 'Công nghệ',
       grade,
@@ -113,6 +152,42 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       },
     });
 
+    if (action === 'test-key') {
+      let lastErr: any = null;
+      for (const m of STABLE_GEMINI_MODELS) {
+        try {
+          const response = await ai.models.generateContent({
+            model: m,
+            contents: 'Trả lời ngắn gọn: OK',
+          });
+          if (response.text) {
+            return res.status(200).json({
+              success: true,
+              message: `Kết nối thành công với Model (${m})! Khóa API hoạt động tốt.`,
+            });
+          }
+        } catch (err: any) {
+          lastErr = err;
+          const analysis = analyzeServerGeminiError(err);
+          if (analysis.isQuotaError || analysis.isAuthError) {
+            return res.status(200).json({
+              success: false,
+              isQuotaError: analysis.isQuotaError,
+              isAuthError: analysis.isAuthError,
+              message: analysis.message,
+            });
+          }
+        }
+      }
+      const finalAnalysis = analyzeServerGeminiError(lastErr);
+      return res.status(200).json({
+        success: false,
+        isQuotaError: finalAnalysis.isQuotaError,
+        isAuthError: finalAnalysis.isAuthError,
+        message: finalAnalysis.message,
+      });
+    }
+
     const detectedGrade =
       grade ||
       (String(className).match(/[1-9]/) ? parseInt(String(className).match(/[1-9]/)![0], 10) : 4);
@@ -144,7 +219,13 @@ YÊU CẦU BẮT BUỘC TUYỆT ĐỐI:
    - Trong bộ ${questionCount} câu hỏi phải có đúng ${targetAdvancedCount} câu hỏi nâng cao / vận dụng thực tế (đặt "difficulty": "nang_cao", "isAdvanced": true).
    - Các câu hỏi còn lại đặt "difficulty": "co_ban", "isAdvanced": false.
 
-4. ƯU TIÊN CÁC CÂU HỎI CÓ HÌNH ẢNH MINH HỌA TRONG CÂU HỎI HOẶC TRONG CÁC ĐÁP ÁN (HÌNH ẢNH CHỈ HIỂN THỊ 1 TRONG 2):
+4. QUY TẮC ĐỊNH DẠNG ĐÁP ÁN ("options") — KHÔNG LẶP CHỮ CÁI A, B, C, D:
+   - Giao diện trò chơi đã có sẵn huy hiệu tròn A, B, C, D ở bên trái mỗi nút đáp án.
+   - Do đó, trong mảng "options" gồm 4 phần tử, CHỈ GHI NỘI DUNG ĐÁP ÁN THUẦN TÚY, TUYỆT ĐỐI KHÔNG ghi kèm chữ cái "A.", "B.", "C.", "D." hay "Đáp án A:" ở đầu chuỗi!
+   - Ví dụ ĐÚNG: "options": ["Bàn phím", "Màn hình", "Chuột máy tính", "Loa"]
+   - Ví dụ SAI: "options": ["A. Bàn phím", "B. Màn hình", "C. Chuột máy tính", "D. Loa"]
+
+5. ƯU TIÊN CÁC CÂU HỎI CÓ HÌNH ẢNH MINH HỌA TRONG CÂU HỎI HOẶC TRONG CÁC ĐÁP ÁN (HÌNH ẢNH CHỈ HIỂN THỊ 1 TRONG 2):
    - Hình ảnh CHỈ ĐƯỢC HIỂN THỊ Ở 1 TRONG 2 NƠI:
      + Chế độ 1 ("visualDisplayMode": "question_image"): Hình ảnh nằm ở câu hỏi -> 4 đáp án A, B, C, D BẮT BUỘC là văn bản thuần túy (optionVisuals = []).
      + Chế độ 2 ("visualDisplayMode": "options_image"): Hình ảnh nằm ở cả 4 đáp án A, B, C, D -> Câu hỏi BẮT BUỘC là văn bản thuần túy (visualKey = "", visualData = "") và optionVisuals có đủ 4 mã hình ảnh cho 4 đáp án.
@@ -163,7 +244,7 @@ ${content ? `- Nội dung / Ghi chú: ${content}` : ''}
 ${exclusionBlock}
 Hãy tìm đúng bài học "${lessonTitle}" của môn ${subject} (Khối ${detectedGrade}) trong tài liệu PDF / sách giáo khoa, đọc tất cả nội dung kiến thức trong bài và xuất JSON gồm:
 1. "lessonTitle" đầy đủ viết IN HOA.
-2. "questions": Đúng ${questionCount} câu hỏi trắc nghiệm KHÁC NHAU HOÀN TOÀN (không lặp lại câu hỏi), mang tính chiều sâu sư phạm, bám sát 100% bài học môn ${subject}, trong đó có ${targetAdvancedCount} câu hỏi nâng cao ("isAdvanced": true, "difficulty": "nang_cao"), và ưu tiên các câu hỏi có hình ảnh minh họa trong câu hỏi hoặc trong các đáp án (chỉ hiển thị 1 trong 2).`;
+2. "questions": Đúng ${questionCount} câu hỏi trắc nghiệm KHÁC NHAU HOÀN TOÀN (không lặp lại câu hỏi), mang tính chiều sâu sư phạm, bám sát 100% bài học môn ${subject}, trong đó có ${targetAdvancedCount} câu hỏi nâng cao ("isAdvanced": true, "difficulty": "nang_cao"), ưu tiên các câu hỏi có hình ảnh minh họa trong câu hỏi hoặc trong các đáp án (chỉ hiển thị 1 trong 2), và đặc biệt trong "options" TUYỆT ĐỐI KHÔNG ghi kèm chữ cái "A.", "B.", "C.", "D." ở đầu đáp án.`;
 
     const responseSchema = {
       type: Type.OBJECT,
@@ -254,6 +335,7 @@ Hãy tìm đúng bài học "${lessonTitle}" của môn ${subject} (Khối ${det
             parsedData.lessonTitle = String(parsedData.lessonTitle || lessonTitle || '')
               .trim()
               .toUpperCase();
+            parsedData.questions = sanitizeQuestionsArrayServer(parsedData.questions);
             return parsedData;
           }
         } catch (err) {
@@ -264,7 +346,7 @@ Hãy tìm đúng bài học "${lessonTitle}" của môn ${subject} (Khối ${det
           console.warn(`Vercel Gemini model ${modelName} (usePdf=${usePdfInline}) failed:`, err);
         }
       }
-      throw quotaErr || lastErr || new Error('All Gemini models failed');
+      throw quotaErr || lastErr || new Error('Gemini model gemini-3-flash-preview failed');
     };
 
     let parsedData: any;

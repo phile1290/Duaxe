@@ -6,6 +6,7 @@ import {
   getUniformOptionVisuals,
   resolveVisualDisplayMode,
 } from './QuestionVisualIllustration';
+import { stripOptionPrefix } from '../../services/geminiClientService';
 import { sound } from '../../services/soundService';
 import { Timer, Flame, Clock, Shuffle, Volume2, Play, PauseCircle } from 'lucide-react';
 
@@ -42,11 +43,18 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
   const [isSpeakingText, setIsSpeakingText] = useState(false);
   const [speechRate, setSpeechRate] = useState<number>(() => sound.getSpeechRate());
 
+  // Đảm bảo loại bỏ 100% nhãn A., B., C., D. thừa bên trong văn bản đáp án
+  const cleanOptions = React.useMemo(
+    () => (question.options || []).map((opt) => stripOptionPrefix(opt)),
+    [question.options]
+  );
+
   const handleChangeSpeechRate = (newRate: number) => {
+    sound.unlockAudio();
     sound.setSpeechRate(newRate);
     setSpeechRate(newRate);
     if (isQuestionStarted) {
-      sound.speakQuestionAndOptions(questionNumber, question.question, question.options, {
+      sound.speakQuestionAndOptions(questionNumber, question.question, cleanOptions, {
         onStart: () => setIsSpeakingText(true),
         onEnd: () => setIsSpeakingText(false),
       });
@@ -73,18 +81,11 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
     };
   }, [question.id, questionNumber]);
 
-  // Chỉ khi người dùng bấm nút "BẮT ĐẦU" (isQuestionStarted === true) thì mới đọc âm thanh và tính thời gian (giây)
+  // Chỉ khi người dùng bấm nút "BẮT ĐẦU" (isQuestionStarted === true) thì mới tính thời gian (giây)
   useEffect(() => {
     if (!isQuestionStarted) return;
 
     startTimeRef.current = Date.now();
-
-    const speechTimer = setTimeout(() => {
-      sound.speakQuestionAndOptions(questionNumber, question.question, question.options, {
-        onStart: () => setIsSpeakingText(true),
-        onEnd: () => setIsSpeakingText(false),
-      });
-    }, 100);
 
     const countdownInterval = setInterval(() => {
       setTimeLeft((prev) => Math.max(0, prev - 1));
@@ -96,7 +97,6 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
     }, 100);
 
     return () => {
-      clearTimeout(speechTimer);
       clearInterval(countdownInterval);
       clearInterval(stopwatchInterval);
     };
@@ -115,9 +115,15 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
 
   const handleStartQuestion = () => {
     if (isQuestionStarted) return;
+    sound.unlockAudio();
     sound.playClick();
     startTimeRef.current = Date.now();
     setIsQuestionStarted(true);
+    // Gọi đọc âm thanh trực tiếp trong sự kiện người dùng bấm nút để tương thích tuyệt đối với iOS Safari & Android
+    sound.speakQuestionAndOptions(questionNumber, question.question, cleanOptions, {
+      onStart: () => setIsSpeakingText(true),
+      onEnd: () => setIsSpeakingText(false),
+    });
   };
 
   const handleSelectAnswer = (optionIndex: number) => {
@@ -136,6 +142,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
   };
 
   const handleReadFullQuestionAndOptions = () => {
+    sound.unlockAudio();
     if (!isQuestionStarted) {
       handleStartQuestion();
       return;
@@ -145,7 +152,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
       setIsSpeakingText(false);
       return;
     }
-    sound.speakQuestionAndOptions(questionNumber, question.question, question.options, {
+    sound.speakQuestionAndOptions(questionNumber, question.question, cleanOptions, {
       onStart: () => setIsSpeakingText(true),
       onEnd: () => setIsSpeakingText(false),
     });
@@ -153,11 +160,13 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
 
   const handleReadSingleOption = (e: React.MouseEvent, optLabel: string, optText: string) => {
     e.stopPropagation();
+    sound.unlockAudio();
     if (!isQuestionStarted) {
       handleStartQuestion();
       return;
     }
-    sound.speakVietnameseText(`Đáp án ${optLabel}: ${optText}`, {
+    const cleanOpt = stripOptionPrefix(optText);
+    sound.speakVietnameseText(`Đáp án ${optLabel}: ${cleanOpt}`, {
       interrupt: true,
       onStart: () => setIsSpeakingText(true),
       onEnd: () => setIsSpeakingText(false),
@@ -446,6 +455,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
 
         <h2
           onClick={() => {
+            sound.unlockAudio();
             if (!isQuestionStarted) {
               handleStartQuestion();
               return;
@@ -475,7 +485,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
           uniformOptionVisuals ? 'grid grid-cols-2 gap-2' : 'gap-2 sm:gap-2.5'
         }`}
       >
-        {question.options.map((opt, idx) => {
+        {cleanOptions.map((cleanOpt, idx) => {
           const col = optionColors[idx];
           return (
             <div
@@ -495,7 +505,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
             >
               {uniformOptionVisuals && (
                 <OptionVisualIllustration
-                  optionText={opt}
+                  optionText={cleanOpt}
                   visualSpec={uniformOptionVisuals[idx]}
                   optionSvg={question.optionSvgs?.[idx]}
                   optionIndex={idx}
@@ -512,14 +522,14 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
                     {col.label}
                   </span>
                   <span className="text-sm sm:text-base xl:text-lg flex-1 font-extrabold leading-snug break-words">
-                    {opt}
+                    {cleanOpt}
                   </span>
                 </div>
 
                 {/* Nút loa đọc riêng văn bản của từng đáp án */}
                 <button
                   type="button"
-                  onClick={(e) => handleReadSingleOption(e, col.label, opt)}
+                  onClick={(e) => handleReadSingleOption(e, col.label, cleanOpt)}
                   title={`Nghe đọc đáp án ${col.label}`}
                   className="p-1.5 rounded-xl bg-black/25 hover:bg-black/45 text-white/90 hover:text-amber-300 border border-white/20 shrink-0 transition-colors cursor-pointer"
                 >

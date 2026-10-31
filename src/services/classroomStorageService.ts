@@ -1,4 +1,35 @@
-import { GameMode, Question, SubjectType, WeeklyScoreRecord } from '../types';
+import { GameMode, Question, QuizSet, SubjectType, WeeklyScoreRecord } from '../types';
+
+export function stripStoredOptionPrefix(rawOption: string): string {
+  let text = String(rawOption || '').normalize('NFC').trim();
+  for (let i = 0; i < 3; i++) {
+    const next = text
+      .replace(/^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+[A-Da-d]\s*[.:)\-–—]?\s*/i, '')
+      .replace(/^\([A-Da-d]\)\s*[.:;\-–—]?\s*/, '')
+      .replace(/^\[[A-Da-d]\]\s*[.:;\-–—]?\s*/, '')
+      .replace(/^[A-Da-d]\s*[.:)]\s*/, '')
+      .replace(/^[A-Da-d]\s+[-–—]\s+/, '')
+      .trim();
+    if (next === text) break;
+    text = next;
+  }
+  return text || String(rawOption || '').normalize('NFC').trim();
+}
+
+export function sanitizeStoredQuestions(questions?: Question[]): Question[] {
+  if (!Array.isArray(questions)) return [];
+  return questions.map((q) => ({
+    ...q,
+    question: String(q?.question || '')
+      .normalize('NFC')
+      .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)-]?\s*/i, '')
+      .trim(),
+    options: Array.isArray(q?.options)
+      ? q.options.map((opt) => stripStoredOptionPrefix(String(opt ?? '')))
+      : [],
+    explanation: String(q?.explanation || '').normalize('NFC').trim(),
+  }));
+}
 
 export const ALLOWED_SUBJECTS = [
   'Tin học',
@@ -69,13 +100,212 @@ export interface SavedClassData {
   updatedAt: string;
 }
 
-// Keys for LocalStorage persistence
+export interface LastSessionSnapshot {
+  classId: string;
+  className: string;
+  gradeGroupId?: string;
+  subject?: string;
+  weekNumber?: number;
+  selectedWeek?: number;
+  lessonTitle?: string;
+  gameMode: GameMode;
+  teamCount?: number;
+  studentsText?: string;
+  teamsConfig?: SavedTeamConfig[];
+  questions?: Question[];
+  currentQuiz?: QuizSet;
+  updatedAt: string;
+}
+
+// Keys for LocalStorage & Server-side permanent persistence
 const LOCAL_STORAGE_CLASSES_KEY = 'knowledge_race_classes_clean_v3';
 const LOCAL_STORAGE_GRADE_GROUPS_KEY = 'knowledge_race_grade_groups_v1';
 const LOCAL_STORAGE_ACTIVE_CLASS_ID_KEY = 'knowledge_race_active_class_id_v3';
 const LOCAL_STORAGE_QUIZZES_KEY = 'knowledge_race_lesson_quizzes_v3';
 const LOCAL_STORAGE_STATS_KEY = 'ancient_forest_weekly_stats_v1';
+const LOCAL_STORAGE_LAST_SESSION_KEY = 'knowledge_race_last_session_v1';
 const FIREBASE_CONFIG_STORAGE_KEY = 'knowledge_race_firebase_config_v1';
+
+/**
+ * ĐỒNG BỘ DỮ LIỆU VĨNH VIỄN LÊN MÁY CHỦ (/api/storage/sync)
+ * Đảm bảo khi người dùng xóa lịch sử duyệt web (Clear Browsing History / LocalStorage / Cache)
+ * rồi truy cập lại ứng dụng thì toàn bộ dữ liệu đã lưu vẫn được khôi phục nguyên vẹn 100%!
+ */
+export async function syncKeysToServer(
+  entries: Record<string, string>,
+  deletedKeys: string[] = [],
+  forceOverwriteKeys: string[] = []
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await fetch('/api/storage/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        entries,
+        deletedKeys,
+        forceOverwriteKeys,
+      }),
+    });
+  } catch {
+    // Ignore transient network errors; next sync or hydration will reconcile
+  }
+}
+
+export function setPersistentItem(
+  key: string,
+  value: string,
+  forceOverwrite: boolean = false
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(key, value);
+  } catch (err) {
+    console.error(`Failed to set localStorage key ${key}:`, err);
+  }
+  void syncKeysToServer({ [key]: value }, [], forceOverwrite ? [key] : []);
+}
+
+export function removePersistentItem(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(key);
+  } catch (err) {
+    console.error(`Failed to remove localStorage key ${key}:`, err);
+  }
+  void syncKeysToServer({}, [key], [key]);
+}
+
+function isPersistentAppKey(key: string): boolean {
+  return (
+    key === LOCAL_STORAGE_CLASSES_KEY ||
+    key === LOCAL_STORAGE_GRADE_GROUPS_KEY ||
+    key === LOCAL_STORAGE_ACTIVE_CLASS_ID_KEY ||
+    key === LOCAL_STORAGE_LAST_SESSION_KEY ||
+    key === FIREBASE_CONFIG_STORAGE_KEY ||
+    key === 'FOREST_CLIMB_GEMINI_API_KEY_V1' ||
+    key === 'gemini_api_key' ||
+    key.startsWith(`${LOCAL_STORAGE_QUIZZES_KEY}_`) ||
+    key.startsWith(`${LOCAL_STORAGE_STATS_KEY}_`)
+  );
+}
+
+/**
+ * Khôi phục tự động toàn bộ dữ liệu đã lưu từ máy chủ khi ứng dụng khởi động
+ * (Đặc biệt khi người dùng vừa xóa lịch sử duyệt web khiến localStorage bị trống)
+ */
+export async function hydrateStorageFromServer(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  try {
+    const response = await fetch('/api/storage/sync', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) return false;
+
+    const data = await response.json();
+    const serverEntries: Record<string, string> =
+      data && data.entries && typeof data.entries === 'object' ? data.entries : {};
+
+    let restoredAnyKey = false;
+
+    // 1. Khôi phục từ máy chủ về trình duyệt (khi trình duyệt bị xóa lịch sử, thiếu khóa, hoặc cần chuẩn hóa xóa tiền tố A., B., C., D.)
+    for (const [key, serverVal] of Object.entries(serverEntries)) {
+      if (typeof serverVal !== 'string' || !serverVal.trim()) continue;
+      const localVal = localStorage.getItem(key);
+      const isLocalEmpty =
+        !localVal ||
+        localVal.trim() === '' ||
+        localVal.trim() === '[]' ||
+        localVal.trim() === '{}';
+
+      const hasLegacyOptionPrefixInLocal =
+        Boolean(localVal) &&
+        (key === LOCAL_STORAGE_CLASSES_KEY ||
+          key === LOCAL_STORAGE_LAST_SESSION_KEY ||
+          key.startsWith(`${LOCAL_STORAGE_QUIZZES_KEY}_`)) &&
+        /"[A-D]\.\s+/i.test(localVal || '');
+
+      if (isLocalEmpty || (hasLegacyOptionPrefixInLocal && serverVal !== localVal)) {
+        try {
+          localStorage.setItem(key, serverVal);
+          restoredAnyKey = true;
+        } catch {}
+      }
+    }
+
+    // 2. Đồng bộ chiều ngược lại: Đẩy mọi dữ liệu hiện có trên trình duyệt mà máy chủ chưa có lên máy chủ
+    const localToPush: Record<string, string> = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && isPersistentAppKey(k)) {
+        const v = localStorage.getItem(k);
+        if (v && v.trim() && v !== '[]' && v !== '{}' && serverEntries[k] !== v) {
+          localToPush[k] = v;
+        }
+      }
+    }
+
+    if (Object.keys(localToPush).length > 0) {
+      void syncKeysToServer(localToPush);
+    }
+
+    if (restoredAnyKey) {
+      window.dispatchEvent(new CustomEvent('classroom-storage-hydrated'));
+    }
+
+    return restoredAnyKey;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Lưu & Đọc phiên làm việc gần nhất (LastSessionSnapshot) để khi F5 hoặc xóa lịch sử duyệt web
+ * rồi mở lại ứng dụng, lớp học & bài học đang chơi sẽ được nạp lại ngay lập tức!
+ */
+export function saveLastSessionSnapshot(snapshot: LastSessionSnapshot): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cleanedQuiz = snapshot.currentQuiz
+      ? {
+          ...snapshot.currentQuiz,
+          questions: sanitizeStoredQuestions(snapshot.currentQuiz.questions),
+        }
+      : undefined;
+    const payload = JSON.stringify({
+      ...snapshot,
+      questions: snapshot.questions ? sanitizeStoredQuestions(snapshot.questions) : undefined,
+      currentQuiz: cleanedQuiz,
+      updatedAt: new Date().toISOString(),
+    });
+    setPersistentItem(LOCAL_STORAGE_LAST_SESSION_KEY, payload, true);
+  } catch {}
+}
+
+export function getLastSessionSnapshot(): LastSessionSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_LAST_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as LastSessionSnapshot;
+    if (parsed && typeof parsed === 'object' && parsed.className) {
+      if (parsed.questions) {
+        parsed.questions = sanitizeStoredQuestions(parsed.questions);
+      }
+      if (parsed.currentQuiz && Array.isArray(parsed.currentQuiz.questions)) {
+        parsed.currentQuiz = {
+          ...parsed.currentQuiz,
+          questions: sanitizeStoredQuestions(parsed.currentQuiz.questions),
+        };
+      }
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 // Normalize lesson title (e.g. "Bài 1" -> "bai 1", "bài 01" -> "bai 1")
 export function normalizeLessonKey(title: string): string {
@@ -151,14 +381,13 @@ export function savePersistentStats(stats: SavedClassStats): void {
   if (typeof window === 'undefined') return;
   try {
     const targetClassId = stats.classId || getActiveClassId() || 'default-class';
-    localStorage.setItem(
-      `${LOCAL_STORAGE_STATS_KEY}_${targetClassId}`,
-      JSON.stringify({
-        ...stats,
-        classId: targetClassId,
-        updatedAt: new Date().toISOString(),
-      })
-    );
+    const key = `${LOCAL_STORAGE_STATS_KEY}_${targetClassId}`;
+    const serialized = JSON.stringify({
+      ...stats,
+      classId: targetClassId,
+      updatedAt: new Date().toISOString(),
+    });
+    setPersistentItem(key, serialized);
   } catch (err) {
     console.error('Failed to save persistent stats:', err);
   }
@@ -242,7 +471,6 @@ export function getAvailableClassesForStatistics(currentStoreClass?: {
 
   return Array.from(map.values());
 }
-
 
 /**
  * Record a single turn result (Correct or Wrong) into persistent weekly storage
@@ -373,15 +601,14 @@ export function clearPersistentStatsForClass(classId?: string, className?: strin
   if (typeof window === 'undefined') return;
   const targetClassId = classId || getActiveClassId() || 'default-class';
   const normTargetName = (className || '').trim().toLowerCase();
+  const keysToRemove: string[] = [`${LOCAL_STORAGE_STATS_KEY}_${targetClassId}`];
+
   try {
-    localStorage.removeItem(`${LOCAL_STORAGE_STATS_KEY}_${targetClassId}`);
     if (targetClassId === getActiveClassId()) {
-      localStorage.removeItem(`${LOCAL_STORAGE_STATS_KEY}_default-class`);
+      keysToRemove.push(`${LOCAL_STORAGE_STATS_KEY}_default-class`);
     }
-    // Also clean any stats entry whose stored className matches normTargetName
     if (normTargetName) {
       const prefix = `${LOCAL_STORAGE_STATS_KEY}_`;
-      const keysToRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (key && key.startsWith(prefix)) {
@@ -399,8 +626,8 @@ export function clearPersistentStatsForClass(classId?: string, className?: strin
           } catch {}
         }
       }
-      keysToRemove.forEach((k) => localStorage.removeItem(k));
     }
+    keysToRemove.forEach((k) => removePersistentItem(k));
   } catch {}
 }
 
@@ -430,12 +657,15 @@ export function getSavedClassesFromLocalStorage(): SavedClassData[] {
 }
 
 /**
- * Save classes to LocalStorage
+ * Save classes to LocalStorage & Server
  */
-export function saveClassesToLocalStorage(classes: SavedClassData[]): void {
+export function saveClassesToLocalStorage(
+  classes: SavedClassData[],
+  forceOverwrite: boolean = false
+): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(LOCAL_STORAGE_CLASSES_KEY, JSON.stringify(classes));
+    setPersistentItem(LOCAL_STORAGE_CLASSES_KEY, JSON.stringify(classes), forceOverwrite);
   } catch (err) {
     console.error('Failed to save classes to localStorage:', err);
   }
@@ -449,7 +679,7 @@ export function getActiveClassId(): string {
   try {
     const id = localStorage.getItem(LOCAL_STORAGE_ACTIVE_CLASS_ID_KEY) || '';
     if (['class-3a', 'class-4b', 'class-5c'].includes(id)) {
-      localStorage.removeItem(LOCAL_STORAGE_ACTIVE_CLASS_ID_KEY);
+      removePersistentItem(LOCAL_STORAGE_ACTIVE_CLASS_ID_KEY);
       return '';
     }
     return id;
@@ -465,9 +695,9 @@ export function setActiveClassId(classId: string): void {
   if (typeof window === 'undefined') return;
   try {
     if (!classId) {
-      localStorage.removeItem(LOCAL_STORAGE_ACTIVE_CLASS_ID_KEY);
+      removePersistentItem(LOCAL_STORAGE_ACTIVE_CLASS_ID_KEY);
     } else {
-      localStorage.setItem(LOCAL_STORAGE_ACTIVE_CLASS_ID_KEY, classId);
+      setPersistentItem(LOCAL_STORAGE_ACTIVE_CLASS_ID_KEY, classId, true);
     }
   } catch (err) {
     console.error('Failed to set active class ID:', err);
@@ -494,9 +724,9 @@ export function saveStoredFirebaseConfig(config: Record<string, string> | null):
   if (typeof window === 'undefined') return;
   try {
     if (!config) {
-      localStorage.removeItem(FIREBASE_CONFIG_STORAGE_KEY);
+      removePersistentItem(FIREBASE_CONFIG_STORAGE_KEY);
     } else {
-      localStorage.setItem(FIREBASE_CONFIG_STORAGE_KEY, JSON.stringify(config));
+      setPersistentItem(FIREBASE_CONFIG_STORAGE_KEY, JSON.stringify(config), true);
     }
   } catch (err) {
     console.error('Failed to save Firebase config:', err);
@@ -610,12 +840,12 @@ export async function saveClassData(
 }
 
 /**
- * Delete a class completely from LocalStorage and active selection
+ * Delete a class completely from LocalStorage, Server, and active selection
  */
 export function deleteClassData(classId: string): SavedClassData[] {
   const classes = getSavedClassesFromLocalStorage();
   const filtered = classes.filter((c) => c.classId !== classId);
-  saveClassesToLocalStorage(filtered);
+  saveClassesToLocalStorage(filtered, true);
 
   // Also remove classId from any SavedGradeGroup
   try {
@@ -628,13 +858,13 @@ export function deleteClassData(classId: string): SavedClassData[] {
       }
     });
     if (updatedGroups) {
-      saveGradeGroupsToLocalStorage(groups);
+      saveGradeGroupsToLocalStorage(groups, true);
     }
   } catch {}
 
   try {
-    localStorage.removeItem(`${LOCAL_STORAGE_QUIZZES_KEY}_${classId}`);
-    localStorage.removeItem(`${LOCAL_STORAGE_STATS_KEY}_${classId}`);
+    removePersistentItem(`${LOCAL_STORAGE_QUIZZES_KEY}_${classId}`);
+    removePersistentItem(`${LOCAL_STORAGE_STATS_KEY}_${classId}`);
   } catch {}
 
   const activeId = getActiveClassId();
@@ -665,10 +895,13 @@ export function getSavedGradeGroupsFromLocalStorage(): SavedGradeGroup[] {
   }
 }
 
-export function saveGradeGroupsToLocalStorage(groups: SavedGradeGroup[]): void {
+export function saveGradeGroupsToLocalStorage(
+  groups: SavedGradeGroup[],
+  forceOverwrite: boolean = false
+): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(LOCAL_STORAGE_GRADE_GROUPS_KEY, JSON.stringify(groups));
+    setPersistentItem(LOCAL_STORAGE_GRADE_GROUPS_KEY, JSON.stringify(groups), forceOverwrite);
   } catch (err) {
     console.error('Failed to save grade groups:', err);
   }
@@ -698,7 +931,9 @@ export function saveGradeGroupData(params: {
 
   const resolvedGradeId =
     existing?.gradeId ||
-    (params.gradeId && params.gradeId !== '__new__' ? params.gradeId : `grade-${normName.replace(/\s+/g, '-')}-${Date.now()}`);
+    (params.gradeId && params.gradeId !== '__new__'
+      ? params.gradeId
+      : `grade-${normName.replace(/\s+/g, '-')}-${Date.now()}`);
 
   const uniqueClassIds = Array.from(new Set(params.classIds.filter(Boolean)));
   const savedGrade: SavedGradeGroup = {
@@ -749,8 +984,8 @@ export function saveGradeGroupData(params: {
   return {
     success: true,
     message: classNamesList
-      ? `Đã lưu "${cleanName}" gồm các lớp: ${classNamesList}!`
-      : `Đã lưu thông tin "${cleanName}" thành công!`,
+      ? `Đã lưu vĩnh viễn "${cleanName}" gồm các lớp: ${classNamesList}!`
+      : `Đã lưu vĩnh viễn thông tin "${cleanName}" thành công!`,
     savedGrade,
     allGrades,
   };
@@ -762,7 +997,7 @@ export function saveGradeGroupData(params: {
 export function deleteGradeGroupData(gradeId: string): SavedGradeGroup[] {
   const groups = getSavedGradeGroupsFromLocalStorage();
   const filtered = groups.filter((g) => g.gradeId !== gradeId);
-  saveGradeGroupsToLocalStorage(filtered);
+  saveGradeGroupsToLocalStorage(filtered, true);
 
   const classes = getSavedClassesFromLocalStorage();
   let updated = false;
@@ -774,11 +1009,11 @@ export function deleteGradeGroupData(gradeId: string): SavedGradeGroup[] {
     }
   });
   if (updated) {
-    saveClassesToLocalStorage(classes);
+    saveClassesToLocalStorage(classes, true);
   }
 
   try {
-    localStorage.removeItem(`${LOCAL_STORAGE_QUIZZES_KEY}_GRADEGROUP_${gradeId}`);
+    removePersistentItem(`${LOCAL_STORAGE_QUIZZES_KEY}_GRADEGROUP_${gradeId}`);
   } catch {}
 
   return filtered;
@@ -942,7 +1177,10 @@ export function getAllSavedQuizzesForClass(
       if (!isQuizMatchingScopeAndSubject(v)) continue;
       const existing = merged[k];
       if (!existing || (v.savedAt && (!existing.savedAt || v.savedAt >= existing.savedAt))) {
-        merged[k] = v;
+        merged[k] = {
+          ...v,
+          questions: sanitizeStoredQuestions(v.questions),
+        };
       }
     }
   };
@@ -1080,6 +1318,7 @@ export function saveQuizForLessonAndClass(
   );
 
   try {
+    const sanitizedQuestions = sanitizeStoredQuestions(questions);
     const quizEntry: SavedLessonQuiz = {
       lessonTitle: upperLessonTitle,
       normalizedKey: normKey,
@@ -1090,7 +1329,7 @@ export function saveQuizForLessonAndClass(
       gradeGroupId: matchedGradeGroup?.gradeId,
       gradeGroupName: matchedGradeGroup?.gradeName,
       sourceClassName: resolvedClassName || undefined,
-      questions,
+      questions: sanitizedQuestions,
       savedAt: new Date().toISOString(),
     };
 
@@ -1108,43 +1347,35 @@ export function saveQuizForLessonAndClass(
     // 1. Lưu vào Kho của Khối lớp đã khai báo (VD: Khối lớp 3 -> dùng chung cho 3A, 3B, 3C)
     if (matchedGradeGroup) {
       let groupQuizzes: Record<string, SavedLessonQuiz> = {};
+      const grpKey = `${LOCAL_STORAGE_QUIZZES_KEY}_GRADEGROUP_${matchedGradeGroup.gradeId}`;
       try {
-        const rawGroup = localStorage.getItem(
-          `${LOCAL_STORAGE_QUIZZES_KEY}_GRADEGROUP_${matchedGradeGroup.gradeId}`
-        );
+        const rawGroup = localStorage.getItem(grpKey);
         if (rawGroup) groupQuizzes = JSON.parse(rawGroup);
       } catch {}
       assignKeys(groupQuizzes);
-      localStorage.setItem(
-        `${LOCAL_STORAGE_QUIZZES_KEY}_GRADEGROUP_${matchedGradeGroup.gradeId}`,
-        JSON.stringify(groupQuizzes)
-      );
+      setPersistentItem(grpKey, JSON.stringify(groupQuizzes));
     }
 
     // 2. Lưu cho classId hiện tại
     let currentClsQuizzes: Record<string, SavedLessonQuiz> = {};
+    const clsQuizKey = `${LOCAL_STORAGE_QUIZZES_KEY}_${effectiveClassId}`;
     try {
-      const rawCurrent = localStorage.getItem(`${LOCAL_STORAGE_QUIZZES_KEY}_${effectiveClassId}`);
+      const rawCurrent = localStorage.getItem(clsQuizKey);
       if (rawCurrent) currentClsQuizzes = JSON.parse(rawCurrent);
     } catch {}
     assignKeys(currentClsQuizzes);
-    localStorage.setItem(
-      `${LOCAL_STORAGE_QUIZZES_KEY}_${effectiveClassId}`,
-      JSON.stringify(currentClsQuizzes)
-    );
+    setPersistentItem(clsQuizKey, JSON.stringify(currentClsQuizzes));
 
     // 3. Lưu vào Kho theo số Khối (nếu có)
     if (gradeNum !== null) {
       let gradeQuizzes: Record<string, SavedLessonQuiz> = {};
+      const numGradeKey = `${LOCAL_STORAGE_QUIZZES_KEY}_GRADE_${gradeNum}`;
       try {
-        const rawGrade = localStorage.getItem(`${LOCAL_STORAGE_QUIZZES_KEY}_GRADE_${gradeNum}`);
+        const rawGrade = localStorage.getItem(numGradeKey);
         if (rawGrade) gradeQuizzes = JSON.parse(rawGrade);
       } catch {}
       assignKeys(gradeQuizzes);
-      localStorage.setItem(
-        `${LOCAL_STORAGE_QUIZZES_KEY}_GRADE_${gradeNum}`,
-        JSON.stringify(gradeQuizzes)
-      );
+      setPersistentItem(numGradeKey, JSON.stringify(gradeQuizzes));
     }
 
     // 4. Đồng bộ cho tất cả các lớp thuộc cùng Khối lớp (VD: 3A, 3B, 3C trong Khối lớp 3)
@@ -1173,13 +1404,11 @@ export function saveQuizForLessonAndClass(
         } else {
           try {
             let siblingQuizzes: Record<string, SavedLessonQuiz> = {};
-            const rawSibling = localStorage.getItem(`${LOCAL_STORAGE_QUIZZES_KEY}_${cls.classId}`);
+            const sibKey = `${LOCAL_STORAGE_QUIZZES_KEY}_${cls.classId}`;
+            const rawSibling = localStorage.getItem(sibKey);
             if (rawSibling) siblingQuizzes = JSON.parse(rawSibling);
             assignKeys(siblingQuizzes);
-            localStorage.setItem(
-              `${LOCAL_STORAGE_QUIZZES_KEY}_${cls.classId}`,
-              JSON.stringify(siblingQuizzes)
-            );
+            setPersistentItem(sibKey, JSON.stringify(siblingQuizzes));
           } catch {}
         }
         updatedClasses = true;
@@ -1354,39 +1583,34 @@ export function deleteSavedQuizForLesson(
 
     // 1. Xóa trong kho của Khối lớp khai báo
     if (matchedGradeGroup) {
-      const rawGroup = localStorage.getItem(
-        `${LOCAL_STORAGE_QUIZZES_KEY}_GRADEGROUP_${matchedGradeGroup.gradeId}`
-      );
+      const grpKey = `${LOCAL_STORAGE_QUIZZES_KEY}_GRADEGROUP_${matchedGradeGroup.gradeId}`;
+      const rawGroup = localStorage.getItem(grpKey);
       if (rawGroup) {
         const parsedGroup = JSON.parse(rawGroup);
         cleanQuizMap(parsedGroup);
-        localStorage.setItem(
-          `${LOCAL_STORAGE_QUIZZES_KEY}_GRADEGROUP_${matchedGradeGroup.gradeId}`,
-          JSON.stringify(parsedGroup)
-        );
+        setPersistentItem(grpKey, JSON.stringify(parsedGroup), true);
       }
     }
 
     // 2. Xóa trong classId hiện tại
     if (classId) {
-      const raw = localStorage.getItem(`${LOCAL_STORAGE_QUIZZES_KEY}_${classId}`);
+      const clsKey = `${LOCAL_STORAGE_QUIZZES_KEY}_${classId}`;
+      const raw = localStorage.getItem(clsKey);
       if (raw) {
         const parsed = JSON.parse(raw);
         cleanQuizMap(parsed);
-        localStorage.setItem(`${LOCAL_STORAGE_QUIZZES_KEY}_${classId}`, JSON.stringify(parsed));
+        setPersistentItem(clsKey, JSON.stringify(parsed), true);
       }
     }
 
     // 3. Xóa trong kho chung theo số Khối
     if (gradeNum !== null) {
-      const rawGrade = localStorage.getItem(`${LOCAL_STORAGE_QUIZZES_KEY}_GRADE_${gradeNum}`);
+      const numKey = `${LOCAL_STORAGE_QUIZZES_KEY}_GRADE_${gradeNum}`;
+      const rawGrade = localStorage.getItem(numKey);
       if (rawGrade) {
         const parsedGrade = JSON.parse(rawGrade);
         cleanQuizMap(parsedGrade);
-        localStorage.setItem(
-          `${LOCAL_STORAGE_QUIZZES_KEY}_GRADE_${gradeNum}`,
-          JSON.stringify(parsedGrade)
-        );
+        setPersistentItem(numKey, JSON.stringify(parsedGrade), true);
       }
     }
 
@@ -1405,19 +1629,17 @@ export function deleteSavedQuizForLesson(
       ) {
         cleanQuizMap(cls.savedQuizzes);
         try {
-          const rawCls = localStorage.getItem(`${LOCAL_STORAGE_QUIZZES_KEY}_${cls.classId}`);
+          const sibKey = `${LOCAL_STORAGE_QUIZZES_KEY}_${cls.classId}`;
+          const rawCls = localStorage.getItem(sibKey);
           if (rawCls) {
             const parsedCls = JSON.parse(rawCls);
             cleanQuizMap(parsedCls);
-            localStorage.setItem(
-              `${LOCAL_STORAGE_QUIZZES_KEY}_${cls.classId}`,
-              JSON.stringify(parsedCls)
-            );
+            setPersistentItem(sibKey, JSON.stringify(parsedCls), true);
           }
         } catch {}
       }
     });
-    saveClassesToLocalStorage(classes);
+    saveClassesToLocalStorage(classes, true);
 
     if (deletedCount > 0) {
       return {

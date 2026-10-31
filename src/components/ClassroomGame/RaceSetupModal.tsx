@@ -2,7 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { GameMode, Question, RaceSetupConfig } from '../../types';
 import { useGameStore } from '../../store/gameStore';
 import { sound } from '../../services/soundService';
-import { extractQuizWithGemini, getStoredApiKey, normalizeQuestionVisuals } from '../../services/geminiClientService';
+import {
+  extractQuizWithGemini,
+  getStoredApiKey,
+  normalizeQuestionVisuals,
+  stripOptionPrefix,
+} from '../../services/geminiClientService';
 import {
   ALLOWED_SUBJECTS,
   getSavedClassesFromLocalStorage,
@@ -152,9 +157,11 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     setTimeout(() => setToastMessage(null), 4000);
   };
 
-  // Load saved grade groups & saved classes on mount or when opening modal
+  // Load saved grade groups & saved classes on mount, when opening modal, or when server storage finishes hydrating
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+
+    const loadSavedSetupState = () => {
       const classes = getSavedClassesFromLocalStorage();
       const gradeGroups = getSavedGradeGroupsFromLocalStorage();
       setSavedClasses(classes);
@@ -234,9 +241,19 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       }
 
       setHasApiKey(Boolean(getStoredApiKey()));
-      setPreviewQuestions(null);
-      setPendingConfig(null);
-    }
+    };
+
+    loadSavedSetupState();
+    setPreviewQuestions(null);
+    setPendingConfig(null);
+
+    const onHydrated = () => {
+      loadSavedSetupState();
+    };
+    window.addEventListener('classroom-storage-hydrated', onHydrated);
+    return () => {
+      window.removeEventListener('classroom-storage-hydrated', onHydrated);
+    };
   }, [isOpen]);
 
   // Tự động kiểm tra bộ câu hỏi đã lưu theo đúng (KHỐI LỚP + MÔN HỌC + Tên bài học / Tuần học)
@@ -704,7 +721,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     const detectedGradeNum =
       extractGradeFromClass(activeGrp?.gradeName || cleanClassName) || 4;
     setStatusMessage(
-      `AI Gemini (gemini-2.5-flash) đang đọc kỹ nội dung "${upperLessonInput}" (Môn ${subject} - Khối ${detectedGradeNum}) và biên soạn ${questionCount} câu hỏi mới...`
+      `AI Gemini (gemini-3-flash-preview) đang đọc kỹ nội dung "${upperLessonInput}" (Môn ${subject} - Khối ${detectedGradeNum}) và biên soạn ${questionCount} câu hỏi mới...`
     );
 
     try {
@@ -1016,7 +1033,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                           >
                             {uniformOpts && (
                               <OptionVisualIllustration
-                                optionText={opt}
+                                optionText={stripOptionPrefix(opt)}
                                 visualSpec={uniformOpts[optIdx]}
                                 optionSvg={q.optionSvgs?.[optIdx]}
                                 optionIndex={optIdx}
@@ -1028,7 +1045,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                               <span className="w-4 h-4 rounded-full bg-slate-800 text-[10px] flex items-center justify-center shrink-0">
                                 {String.fromCharCode(65 + optIdx)}
                               </span>
-                              <span>{opt}</span>
+                              <span>{stripOptionPrefix(opt)}</span>
                               {optIdx === q.correctIndex && <Check className="w-3.5 h-3.5 text-emerald-400 ml-auto shrink-0" />}
                             </div>
                           </div>
@@ -1664,7 +1681,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                             </span>
                             <QuestionVisualIllustration question={q} index={idx + 1} compact />
                             <span className="block text-emerald-400 font-bold">
-                              ✓ Đáp án đúng: {q.options[q.correctIndex]}
+                              ✓ Đáp án đúng: {String.fromCharCode(65 + (q.correctIndex ?? 0))}. {stripOptionPrefix(q.options[q.correctIndex] || '')}
                             </span>
                           </div>
                         ))}

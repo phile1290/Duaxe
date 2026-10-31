@@ -141,6 +141,30 @@ const DUCK_3D_PALETTES: Duck3DPalette[] = [
   },
 ];
 
+/**
+ * Thuật toán Fisher-Yates xáo trộn ngẫu nhiên danh sách học sinh các chú vịt
+ * Đảm bảo danh sách các chú vịt luôn được xếp NGẪU NHIÊN LỘN XỘN chứ không theo thứ tự danh sách!
+ */
+function shuffleDuckArrayRandomly<T>(items: T[]): T[] {
+  if (items.length <= 1) return [...items];
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  // Đảm bảo nếu có từ 2 chú vịt trở lên thì không bao giờ giữ nguyên đúng thứ tự tuần tự ban đầu
+  const isStillSequential = arr.every((val, idx) => val === items[idx]);
+  if (isStillSequential && arr.length >= 2) {
+    const swapIdx = 1 + Math.floor(Math.random() * (arr.length - 1));
+    const first = arr[0];
+    arr[0] = arr[swapIdx];
+    arr[swapIdx] = first;
+  }
+  return arr;
+}
+
 interface RacingDuck {
   id: string;
   name: string;
@@ -182,7 +206,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
 
   const raceIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Khởi tạo danh sách các chú vịt 3D đứng tại VẠCH XUẤT PHÁT
+  // Khởi tạo danh sách các chú vịt 3D đứng tại VẠCH XUẤT PHÁT với THỨ TỰ XÁO TRỘN NGẪU NHIÊN LỘN XỘN
   const buildStartingDucks = (): RacingDuck[] => {
     const rawItems: Array<{
       id: string;
@@ -225,12 +249,18 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
       });
     }
 
-    const total = Math.max(1, rawItems.length);
-    return rawItems.map((item, idx) => {
-      const palette = DUCK_3D_PALETTES[idx % DUCK_3D_PALETTES.length];
-      // Phân bổ đều các chú vịt dọc theo vạch xuất phát trên mặt hồ 3D (24% -> 82%)
-      const laneY =
+    // Xáo trộn ngẫu nhiên lộn xộn danh sách học sinh các chú vịt và bảng màu 3D (không xếp theo thứ tự)
+    const shuffledItems = shuffleDuckArrayRandomly(rawItems);
+    const shuffledPalettes = shuffleDuckArrayRandomly(DUCK_3D_PALETTES);
+
+    const total = Math.max(1, shuffledItems.length);
+    return shuffledItems.map((item, idx) => {
+      const palette = shuffledPalettes[idx % shuffledPalettes.length];
+      // Phân bổ dọc theo vạch xuất phát trên mặt hồ 3D (24% -> 82%) kèm độ lệch ngẫu nhiên nhẹ
+      const baseLaneY =
         total === 1 ? 54 : 24 + (idx / Math.max(1, total - 1)) * 58;
+      const jitterY = total > 1 ? (Math.random() - 0.5) * Math.min(3.2, 42 / total) : 0;
+      const laneY = Math.max(22, Math.min(84, baseLaneY + jitterY));
       // Tốc độ ban đầu ngẫu nhiên (luôn dương)
       const initialVx = 0.25 + Math.random() * 0.45;
       return {
@@ -254,6 +284,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
       clearInterval(raceIntervalRef.current);
       raceIntervalRef.current = null;
     }
+    sound.stopDuckSwimmingSound();
     setIsRacing(false);
     const initialDucks = buildStartingDucks();
     setDucks(initialDucks);
@@ -262,9 +293,10 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
     }
   }, [gameMode, racers, students, filterTeamIdx]);
 
-  // Đồng bộ khi selectedStudentName thay đổi từ bên ngoài (ví dụ khi sang câu hỏi mới -> reset về vạch xuất phát)
+  // Đồng bộ khi selectedStudentName thay đổi từ bên ngoài (ví dụ khi sang câu hỏi mới -> reset & xáo trộn lại vịt ở vạch xuất phát)
   useEffect(() => {
     if (!selectedStudentName && !isRacing) {
+      sound.stopDuckSwimmingSound();
       setWinnerDuck(null);
       setDucks(buildStartingDucks());
       return;
@@ -284,15 +316,17 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
       if (raceIntervalRef.current) {
         clearInterval(raceIntervalRef.current);
       }
+      sound.stopDuckSwimmingSound();
     };
   }, []);
 
-  // Đặt lại tất cả các chú vịt về Vạch Xuất Phát
+  // Đặt lại & xáo trộn ngẫu nhiên tất cả các chú vịt về Vạch Xuất Phát
   const handleResetToStartLine = () => {
     if (raceIntervalRef.current) {
       clearInterval(raceIntervalRef.current);
       raceIntervalRef.current = null;
     }
+    sound.stopDuckSwimmingSound();
     setIsRacing(false);
     setWinnerDuck(null);
     setDucks(buildStartingDucks());
@@ -300,12 +334,12 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
   };
 
   // Bắt đầu cuộc đua vịt 3D gọi tên học sinh:
-  // - Các chú vịt xuất phát từ VẠCH XUẤT PHÁT (START_LINE_X)
-  // - Bơi về VẠCH ĐÍCH (FINISH_LINE_X)
+  // - Danh sách các chú vịt được xếp NGẪU NHIÊN LỘN XỘN tại VẠCH XUẤT PHÁT (START_LINE_X)
+  // - Khi bơi phát hiệu ứng âm thanh bơi dưới nước sống động như vịt bơi ngoài đời thực
   // - Bơi ngẫu nhiên, lượn sóng mềm mại (KHÔNG theo một đường thẳng cố định)
   // - TUYỆT ĐỐI KHÔNG BƠI LÙI (vx luôn > 0)
-  // - Tốc độ thay đổi ngẫu nhiên liên tục: vịt A lúc đầu bơi nhanh nhưng sau đó bơi chậm lại, vịt B bứt tốc vượt qua mặt vịt A và về đích!
-  // - Khi vịt về đích: Phát âm thanh "Mời bạn + Họ và tên của học sinh đó"
+  // - Tốc độ thay đổi ngẫu nhiên liên tục: vịt đang dẫn đầu có thể bơi chậm lại, vịt phía sau bứt tốc vượt qua mặt và về đích!
+  // - Khi vịt về đích: Dừng tiếng bơi nước và phát âm thanh "Mời bạn + Họ và tên của học sinh đó"
   const handleStartDuckRace = () => {
     if (isRacing) return;
     const freshDucks = buildStartingDucks().map((d) => {
@@ -330,7 +364,10 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
     ducksRef.current = freshDucks;
     setWinnerDuck(null);
     setIsRacing(true);
+    sound.unlockAudio();
     sound.playClick();
+    // Bắt đầu phát hiệu ứng âm thanh các chú vịt bơi dưới nước giống ngoài đời thực
+    sound.startDuckSwimmingSound();
 
     if (raceIntervalRef.current) {
       clearInterval(raceIntervalRef.current);
@@ -340,7 +377,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
       const currentList = ducksRef.current;
       if (currentList.length === 0) return;
 
-      // Tìm vị trí dẫn đầu và trung bình của đàn vịt để tạo kịch tính vượt mặt (vịt đang dẫn đầu có thể mỏi/chậm lại, vịt phía sau bứt tốc vượt lên)
+      // Tìm vị trí dẫn đầu của đàn vịt để tạo kịch tính vượt mặt
       const maxX = Math.max(...currentList.map((d) => d.x));
 
       let finishedWinner: RacingDuck | null = null;
@@ -427,6 +464,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
           clearInterval(raceIntervalRef.current);
           raceIntervalRef.current = null;
         }
+        sound.stopDuckSwimmingSound();
         const champ: RacingDuck = finishedWinner;
         setIsRacing(false);
         setWinnerDuck(champ);
@@ -441,6 +479,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
   // Cho phép giáo viên bấm trực tiếp vào 1 chú vịt nếu muốn chọn nhanh học sinh đó
   const handleManualPickDuck = (duck: RacingDuck) => {
     if (isRacing) return;
+    sound.stopDuckSwimmingSound();
     const updated = ducksRef.current.map((d) =>
       d.id === duck.id ? { ...d, x: FINISH_LINE_X, isTurboSurging: true } : d
     );
@@ -491,10 +530,10 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
               <span className="text-lg sm:text-xl shrink-0">🦆🌊🏁</span>
               <div className="min-w-0">
                 <h3 className="text-[11px] sm:text-xs font-black text-cyan-300 uppercase tracking-wider leading-tight truncate">
-                  Đua Vịt 3D Gọi Tên Học Sinh
+                  Đua Vịt 3D Gọi Tên Học Sinh (Xếp Ngẫu Nhiên)
                 </h3>
                 <p className="text-[10px] text-amber-200 font-semibold truncate">
-                  Vịt 3D đứng ở vạch xuất phát • Bơi ngẫu nhiên bứt tốc vượt mặt • Về đích đọc tên học sinh
+                  Vịt 3D xếp ngẫu nhiên lộn xộn • Âm thanh bơi dưới nước sống động • Về đích đọc tên học sinh
                 </p>
               </div>
             </>
@@ -538,15 +577,24 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
             </div>
           )}
 
-          {!isRacing && displayedStudentFullName && (
+          {!isRacing && (
             <button
               type="button"
               onClick={handleResetToStartLine}
-              title="Đưa các chú vịt về lại vạch xuất phát"
+              title="Xáo trộn ngẫu nhiên lại vị trí các chú vịt tại vạch xuất phát"
               className="px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-200 font-bold text-xs border border-cyan-500/40 flex items-center gap-1 cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Về Vạch Xuất Phát</span>
+              {displayedStudentFullName ? (
+                <>
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Về Vạch Xuất Phát</span>
+                </>
+              ) : (
+                <>
+                  <Shuffle className="w-3.5 h-3.5 text-amber-300" />
+                  <span className="hidden sm:inline">Xáo Trộn Vịt</span>
+                </>
+              )}
             </button>
           )}
 
@@ -559,7 +607,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
             <Flag className={`w-4 h-4 ${isRacing ? 'animate-bounce' : ''}`} />
             <span>
               {isRacing
-                ? 'Đang đua vịt về đích...'
+                ? 'Đang bơi đua về đích...'
                 : displayedStudentFullName
                 ? 'Gọi tên tiếp (Đua vịt 3D)'
                 : 'Gọi tên (Bắt đầu đua vịt)'}
@@ -721,7 +769,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
           />
         </div>
 
-        {/* CÁC CHÚ VỊT 3D NHIỀU MÀU SẮC MANG TÊN HỌC SINH TRÊN ĐẦU */}
+        {/* CÁC CHÚ VỊT 3D NHIỀU MÀU SẮC MANG TÊN HỌC SINH TRÊN ĐẦU (XẾP NGẪU NHIÊN LỘN XỘN) */}
         {ducks.map((duck) => {
           const isWinner =
             !isRacing &&
@@ -777,11 +825,15 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
                   <div className="absolute -inset-2 rounded-full bg-amber-300/60 animate-ping pointer-events-none" />
                 )}
 
-                {/* Tia nước bứt tốc phía sau khi chú vịt tăng tốc vượt mặt */}
-                {isRacing && duck.isTurboSurging && (
-                  <div className="absolute -left-5 bottom-1.5 flex items-center gap-0.5 pointer-events-none animate-pulse">
-                    <span className="w-2.5 h-1 rounded-full bg-white/90 shadow" />
-                    <span className="w-1.5 h-1 rounded-full bg-cyan-200/80" />
+                {/* Tia nước & bong bóng nước phía sau khi chú vịt đang bơi dưới nước */}
+                {isRacing && (
+                  <div className="absolute -left-5 bottom-1 flex items-center gap-0.5 pointer-events-none animate-pulse">
+                    <span
+                      className={`${
+                        duck.isTurboSurging ? 'w-3 h-1.5 bg-white' : 'w-2 h-1 bg-cyan-100/85'
+                      } rounded-full shadow`}
+                    />
+                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-200/80" />
                   </div>
                 )}
 
@@ -947,7 +999,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
             <div className="text-xs sm:text-sm font-extrabold text-slate-200 truncate">
               {isRacing ? (
                 <span className="text-amber-300 font-black">
-                  Các chú vịt 3D đang bứt tốc về đích... Chú vịt nào cán đích trước sẽ được chọn!
+                  🌊 Các chú vịt đang bơi dưới nước bứt tốc về đích... Chú vịt nào cán đích trước sẽ được chọn!
                 </span>
               ) : (
                 <>
@@ -960,7 +1012,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
 
         <div className="hidden sm:flex items-center gap-1 text-[10px] text-cyan-200 font-semibold shrink-0">
           <Users className="w-3.5 h-3.5 text-cyan-400" />
-          <span>{ducks.length} chú vịt 3D</span>
+          <span>{ducks.length} chú vịt 3D (Ngẫu nhiên)</span>
         </div>
       </div>
     </div>

@@ -16,11 +16,18 @@ import {
 import { INITIAL_CLASS, INITIAL_STUDENTS, PREBUILT_QUIZZES } from '../services/mockData';
 import {
   clearPersistentStatsForClass,
+  findGradeGroupForClass,
   getActiveClassId,
+  getLastSessionSnapshot,
   getPersistentStats,
   getSavedClassesFromLocalStorage,
+  getUniqueSavedQuizzesForGrade,
   normalizeEntityKey,
   recordTurnResultToStorage,
+  sanitizeStoredQuestions,
+  saveClassData,
+  saveLastSessionSnapshot,
+  saveQuizForLessonAndClass,
 } from '../services/classroomStorageService';
 import { sound } from '../services/soundService';
 import confetti from 'canvas-confetti';
@@ -62,6 +69,28 @@ const WILD_ANIMAL_AVATARS = [
   { avatar: '🦌', animalName: 'Hươu Sao Nhanh Nhẹn' },
   { avatar: '🐊', animalName: 'Cá Sấu Đầm Lầy' },
 ];
+
+/**
+ * Xáo trộn ngẫu nhiên danh sách học sinh (Fisher-Yates Shuffle)
+ * Đảm bảo danh sách các chú vịt / học sinh luôn xếp ngẫu nhiên lộn xộn chứ không theo thứ tự cố định
+ */
+function shuffleStudentArrayRandomly<T>(items: T[]): T[] {
+  const arr = [...items];
+  if (arr.length <= 1) return arr;
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  if (arr.length >= 2 && arr.every((val, idx) => val === items[idx])) {
+    const swapIdx = 1 + Math.floor(Math.random() * (arr.length - 1));
+    const tmp = arr[0];
+    arr[0] = arr[swapIdx];
+    arr[swapIdx] = tmp;
+  }
+  return arr;
+}
 
 /**
  * So sánh thứ hạng giữa 2 người chơi / đội nhóm (Racer):
@@ -238,6 +267,7 @@ interface GameStoreState {
   exportStudentsCsv: () => string;
   updateTeamAssignment: (studentId: string, teamId: string) => void;
   addGeneratedQuiz: (quiz: QuizSet) => void;
+  hydrateFromPersistentStorage: () => void;
 
   // Analytics & Leaderboard selectors (Individual & Team, Weekly & Cumulative Range, By Selected Class)
   resetClassStatistics: (targetClassId?: string) => void;
@@ -350,11 +380,17 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   setCurrentQuiz: (quiz) => {
+    const cleanedQuestions = sanitizeStoredQuestions(quiz.questions);
+    const cleanedQuiz: QuizSet = {
+      ...quiz,
+      lessonTitle: quiz.lessonTitle.toUpperCase(),
+      questions: cleanedQuestions,
+    };
     set({
-      currentQuiz: { ...quiz, lessonTitle: quiz.lessonTitle.toUpperCase() },
+      currentQuiz: cleanedQuiz,
       selectedWeek: quiz.weekNumber,
       activeQuestionIndex: 0,
-      currentQuestion: quiz.questions[0] || null,
+      currentQuestion: cleanedQuestions[0] || null,
       gameState: 'idle',
     });
   },
@@ -372,7 +408,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         .map((s) => s.trim())
         .filter((s) => s.length > 0);
 
-      const rawList = studentList.length > 0 ? studentList : students.map((s) => s.name);
+      const rawList = shuffleStudentArrayRandomly(
+        studentList.length > 0 ? studentList : students.map((s) => s.name)
+      );
 
       newRacers = rawList.map((name, idx) => {
         const wild = WILD_ANIMAL_AVATARS[idx % WILD_ANIMAL_AVATARS.length];
@@ -425,8 +463,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       });
     }
 
-    // 2. Build or Update QuizSet with UPPERCASE lessonTitle
+    // 2. Build or Update QuizSet with UPPERCASE lessonTitle & sanitized options
     const upperLessonTitle = (config.lessonTitle || 'BÀI HỌC').trim().toUpperCase();
+    const cleanedQuestions = sanitizeStoredQuestions(
+      questions.length > 0 ? questions : get().currentQuiz?.questions || []
+    );
     const newQuizSet: QuizSet = {
       id: `quiz-week-${config.weekNumber}-${Date.now()}`,
       weekNumber: config.weekNumber,
@@ -434,7 +475,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       subject: config.subject,
       grade: config.grade,
       description: `BÀI HỌC: ${upperLessonTitle}`,
-      questions: questions.length > 0 ? questions : get().currentQuiz?.questions || [],
+      questions: cleanedQuestions,
       createdAt: new Date().toISOString(),
     };
 
@@ -544,6 +585,14 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       gameState: 'question',
       lastFeedback: null,
       winnerRacer: null,
+    });
+    saveLastSessionSnapshot({
+      classId: getActiveClassId() || currentClass.id,
+      className: config.className || currentClass.name,
+      gameMode: config.gameMode,
+      selectedWeek: config.weekNumber,
+      currentQuiz: newQuizSet,
+      updatedAt: new Date().toISOString(),
     });
     sound.stopCelebrationMusic();
   },
@@ -938,7 +987,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   addStudent: (newStudentData) => {
-    const { students } = get();
+    const { students, currentClass, gameMode, selectedWeek } = get();
     const newStudent: Student = {
       ...newStudentData,
       id: `s-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -948,14 +997,37 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       highestCombo: 0,
       weeklyScores: {},
     };
-    set({ students: [...students, newStudent] });
+    const nextStudents = [...students, newStudent];
+    set({ students: nextStudents });
+
+    const activeClassId = getActiveClassId() || currentClass.id;
+    const savedClasses = getSavedClassesFromLocalStorage();
+    const existingSaved = savedClasses.find((c) => c.classId === activeClassId);
+    void saveClassData({
+      classId: activeClassId,
+      className: existingSaved?.className || currentClass.name,
+      gradeGroupId: existingSaved?.gradeGroupId,
+      gradeGroupName: existingSaved?.gradeGroupName,
+      subject: existingSaved?.subject,
+      studentsText: nextStudents.map((s) => s.name).join('\n'),
+      gameMode: existingSaved?.gameMode || gameMode,
+      teamCount: existingSaved?.teamCount || currentClass.teams.length || 4,
+      teamsConfig: currentClass.teams.map((t) => ({
+        teamId: t.id,
+        teamName: t.name,
+        studentNames: nextStudents.filter((s) => s.teamId === t.id).map((s) => s.name),
+      })),
+      lastLessonTitle: existingSaved?.lastLessonTitle,
+      lastWeek: existingSaved?.lastWeek || selectedWeek,
+      updatedAt: new Date().toISOString(),
+    });
   },
 
   importStudentsCsv: (csvContent) => {
     const lines = csvContent.split('\n').filter((line) => line.trim().length > 0);
     if (lines.length <= 1) return 0;
 
-    const { currentClass, students } = get();
+    const { currentClass, students, gameMode, selectedWeek } = get();
     const teamIds = currentClass.teams.map((t) => t.id);
     const addedStudents: Student[] = [];
 
@@ -987,7 +1059,29 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
 
     if (addedStudents.length > 0) {
-      set({ students: [...students, ...addedStudents] });
+      const nextStudents = [...students, ...addedStudents];
+      set({ students: nextStudents });
+      const activeClassId = getActiveClassId() || currentClass.id;
+      const savedClasses = getSavedClassesFromLocalStorage();
+      const existingSaved = savedClasses.find((c) => c.classId === activeClassId);
+      void saveClassData({
+        classId: activeClassId,
+        className: existingSaved?.className || currentClass.name,
+        gradeGroupId: existingSaved?.gradeGroupId,
+        gradeGroupName: existingSaved?.gradeGroupName,
+        subject: existingSaved?.subject,
+        studentsText: nextStudents.map((s) => s.name).join('\n'),
+        gameMode: existingSaved?.gameMode || gameMode,
+        teamCount: existingSaved?.teamCount || currentClass.teams.length || 4,
+        teamsConfig: currentClass.teams.map((t) => ({
+          teamId: t.id,
+          teamName: t.name,
+          studentNames: nextStudents.filter((s) => s.teamId === t.id).map((s) => s.name),
+        })),
+        lastLessonTitle: existingSaved?.lastLessonTitle,
+        lastWeek: existingSaved?.lastWeek || selectedWeek,
+        updatedAt: new Date().toISOString(),
+      });
     }
     return addedStudents.length;
   },
@@ -1006,21 +1100,284 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   updateTeamAssignment: (studentId, teamId) => {
-    const { students } = get();
+    const { students, currentClass, gameMode, selectedWeek } = get();
+    const nextStudents = students.map((s) => (s.id === studentId ? { ...s, teamId } : s));
     set({
-      students: students.map((s) => (s.id === studentId ? { ...s, teamId } : s)),
+      students: nextStudents,
+    });
+    const activeClassId = getActiveClassId() || currentClass.id;
+    const savedClasses = getSavedClassesFromLocalStorage();
+    const existingSaved = savedClasses.find((c) => c.classId === activeClassId);
+    void saveClassData({
+      classId: activeClassId,
+      className: existingSaved?.className || currentClass.name,
+      gradeGroupId: existingSaved?.gradeGroupId,
+      gradeGroupName: existingSaved?.gradeGroupName,
+      subject: existingSaved?.subject,
+      studentsText: nextStudents.map((s) => s.name).join('\n'),
+      gameMode: existingSaved?.gameMode || gameMode,
+      teamCount: existingSaved?.teamCount || currentClass.teams.length || 4,
+      teamsConfig: currentClass.teams.map((t) => ({
+        teamId: t.id,
+        teamName: t.name,
+        studentNames: nextStudents.filter((s) => s.teamId === t.id).map((s) => s.name),
+      })),
+      lastLessonTitle: existingSaved?.lastLessonTitle,
+      lastWeek: existingSaved?.lastWeek || selectedWeek,
+      updatedAt: new Date().toISOString(),
     });
   },
 
   addGeneratedQuiz: (newQuiz) => {
-    const { quizzes } = get();
-    const filtered = quizzes.filter((q) => q.weekNumber !== newQuiz.weekNumber);
+    const { quizzes, currentClass, gameMode } = get();
+    const cleanedQuiz: QuizSet = {
+      ...newQuiz,
+      questions: sanitizeStoredQuestions(newQuiz.questions),
+    };
+    const filtered = quizzes.filter((q) => q.weekNumber !== cleanedQuiz.weekNumber);
+    const activeClassId = getActiveClassId() || currentClass.id;
+    const matchedGrp = findGradeGroupForClass(activeClassId, currentClass.name);
+    saveQuizForLessonAndClass(
+      activeClassId,
+      cleanedQuiz.lessonTitle,
+      cleanedQuiz.questions,
+      cleanedQuiz.subject,
+      cleanedQuiz.lessonTitle,
+      cleanedQuiz.weekNumber,
+      currentClass.name,
+      matchedGrp?.gradeId
+    );
+    saveLastSessionSnapshot({
+      classId: activeClassId,
+      className: currentClass.name,
+      gameMode,
+      selectedWeek: cleanedQuiz.weekNumber,
+      currentQuiz: cleanedQuiz,
+      updatedAt: new Date().toISOString(),
+    });
     set({
-      quizzes: [newQuiz, ...filtered],
-      currentQuiz: newQuiz,
-      selectedWeek: newQuiz.weekNumber,
+      quizzes: [cleanedQuiz, ...filtered],
+      currentQuiz: cleanedQuiz,
+      selectedWeek: cleanedQuiz.weekNumber,
       activeQuestionIndex: 0,
-      currentQuestion: newQuiz.questions[0] || null,
+      currentQuestion: cleanedQuiz.questions[0] || null,
+    });
+  },
+
+  hydrateFromPersistentStorage: () => {
+    const savedClasses = getSavedClassesFromLocalStorage();
+    const activeId = getActiveClassId();
+    const lastSession = getLastSessionSnapshot();
+    const targetClass =
+      savedClasses.find((c) => c.classId === activeId) ||
+      (lastSession?.classId ? savedClasses.find((c) => c.classId === lastSession.classId) : undefined) ||
+      savedClasses[0];
+
+    if (!targetClass && !lastSession) return;
+
+    const state = get();
+    const effectiveClassId = targetClass?.classId || lastSession?.classId || state.currentClass.id;
+    const effectiveClassName = targetClass?.className || lastSession?.className || state.currentClass.name;
+    const persistentStats = getPersistentStats(effectiveClassId);
+
+    // 1. Khôi phục danh sách học sinh & điểm thống kê lũy kế của lớp đã lưu
+    let restoredStudents = state.students;
+    if (targetClass) {
+      const allNames: { name: string; teamId: string }[] = [];
+      if (targetClass.teamsConfig && targetClass.teamsConfig.length > 0) {
+        targetClass.teamsConfig.forEach((tc) => {
+          tc.studentNames.forEach((n) => {
+            if (n.trim()) {
+              allNames.push({ name: n.trim(), teamId: tc.teamId });
+            }
+          });
+        });
+      }
+      const rawLines = (targetClass.studentsText || '')
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      rawLines.forEach((sName, idx) => {
+        if (!allNames.some((x) => x.name.toLowerCase() === sName.toLowerCase())) {
+          const fallbackTeamId =
+            targetClass.teamsConfig?.[idx % Math.max(1, targetClass.teamsConfig?.length || 1)]?.teamId ||
+            'team-1';
+          allNames.push({ name: sName, teamId: fallbackTeamId });
+        }
+      });
+
+      if (allNames.length > 0) {
+        restoredStudents = allNames.map((entry, idx) => {
+          const savedStat = persistentStats.individualStats[normalizeEntityKey(entry.name)];
+          const mergedWeekly = { ...(savedStat?.weeklyScores || {}) };
+          const totalScore = Object.values(mergedWeekly).reduce((acc, w) => acc + (w.score || 0), 0);
+          const totalCorr = Object.values(mergedWeekly).reduce((acc, w) => acc + (w.correctCount || 0), 0);
+          const totalWr = Object.values(mergedWeekly).reduce((acc, w) => acc + (w.wrongCount || 0), 0);
+          return {
+            id: `std-restored-${idx + 1}`,
+            classId: effectiveClassId,
+            name: entry.name,
+            rollNumber: `${idx + 1 < 10 ? '0' : ''}${idx + 1}`,
+            teamId: entry.teamId,
+            gender: idx % 2 === 0 ? 'nam' : 'nu',
+            avatar: idx % 2 === 0 ? '👦' : '👧',
+            cumulativeScore: totalScore,
+            totalCorrect: totalCorr,
+            totalWrong: totalWr,
+            highestCombo: 0,
+            weeklyScores: mergedWeekly,
+          };
+        });
+      }
+    }
+
+    // 2. Khôi phục các đội nhóm và dây leo (Racers)
+    const restoredGameMode: GameMode =
+      targetClass?.gameMode || lastSession?.gameMode || state.gameMode;
+    let restoredTeams = state.currentClass.teams;
+    let restoredRacers = state.racers;
+
+    if (targetClass?.teamsConfig && targetClass.teamsConfig.length > 0) {
+      restoredTeams = targetClass.teamsConfig.map((tc, idx) => {
+        const wild = WILD_ANIMAL_AVATARS[idx % WILD_ANIMAL_AVATARS.length];
+        const savedTeamStat = persistentStats.teamStats[normalizeEntityKey(tc.teamName)];
+        return {
+          id: tc.teamId,
+          name: tc.teamName,
+          color: 'from-amber-400 to-orange-500',
+          carHex: CLIMBER_PALETTE[idx % CLIMBER_PALETTE.length],
+          carNumber: idx + 1,
+          score: 0,
+          lap: 0,
+          combo: 0,
+          isNitroActive: false,
+          nitroRemainingSec: 0,
+          studentIds: restoredStudents.filter((s) => s.teamId === tc.teamId).map((s) => s.id),
+          avatar: wild.avatar,
+          weeklyScores: savedTeamStat?.weeklyScores || {},
+        };
+      });
+    }
+
+    if (restoredGameMode === 'individual' && restoredStudents.length > 0) {
+      const shuffledNames = shuffleStudentArrayRandomly(restoredStudents.map((s) => s.name));
+      restoredRacers = shuffledNames.map((name, idx) => {
+        const wild = WILD_ANIMAL_AVATARS[idx % WILD_ANIMAL_AVATARS.length];
+        return {
+          id: `indiv-${idx}`,
+          name,
+          subInfo: `Dây #${idx + 1}`,
+          colorHex: CLIMBER_PALETTE[idx % CLIMBER_PALETTE.length],
+          carNumber: idx + 1,
+          progress: 0,
+          hookLevel: 0,
+          score: 0,
+          correctCount: 0,
+          wrongCount: 0,
+          totalTimeSec: 0,
+          callCount: 0,
+          combo: 0,
+          isNitro: false,
+          avatar: wild.avatar,
+          animalName: wild.animalName,
+          memberNames: [name],
+          weeklyScores: {},
+          lane: idx,
+        };
+      });
+    } else if (targetClass?.teamsConfig && targetClass.teamsConfig.length > 0) {
+      restoredRacers = targetClass.teamsConfig.map((tc, idx) => {
+        const wild = WILD_ANIMAL_AVATARS[idx % WILD_ANIMAL_AVATARS.length];
+        return {
+          id: tc.teamId,
+          name: tc.teamName,
+          subInfo: `${tc.studentNames.length} học sinh`,
+          colorHex: CLIMBER_PALETTE[idx % CLIMBER_PALETTE.length],
+          carNumber: idx + 1,
+          progress: 0,
+          hookLevel: 0,
+          score: 0,
+          correctCount: 0,
+          wrongCount: 0,
+          totalTimeSec: 0,
+          callCount: 0,
+          combo: 0,
+          isNitro: false,
+          avatar: wild.avatar,
+          animalName: wild.animalName,
+          memberNames: shuffleStudentArrayRandomly(tc.studentNames),
+          weeklyScores: {},
+          lane: idx,
+        };
+      });
+    }
+
+    // 3. Khôi phục bộ câu hỏi đã lưu của lớp / khối lớp hoặc từ lastSession
+    const matchedGrp = findGradeGroupForClass(
+      effectiveClassId,
+      effectiveClassName,
+      targetClass?.gradeGroupId
+    );
+    const savedGradeQuizzes = getUniqueSavedQuizzesForGrade(
+      effectiveClassId,
+      effectiveClassName,
+      targetClass?.subject,
+      matchedGrp?.gradeId
+    );
+
+    const convertedQuizzes: QuizSet[] = savedGradeQuizzes.map((sq, idx) => ({
+      id: `saved-quiz-${sq.weekNumber || 1}-${idx}`,
+      weekNumber: sq.weekNumber || 1,
+      lessonTitle: sq.lessonTitle.toUpperCase(),
+      subject: sq.subject,
+      description: `BÀI HỌC: ${sq.lessonTitle.toUpperCase()}`,
+      questions: sanitizeStoredQuestions(sq.questions),
+      createdAt: sq.savedAt,
+    }));
+
+    const rawRestoredQuiz =
+      lastSession?.currentQuiz && lastSession.currentQuiz.questions?.length > 0
+        ? lastSession.currentQuiz
+        : convertedQuizzes[0] || state.currentQuiz;
+
+    const restoredQuiz = rawRestoredQuiz
+      ? {
+          ...rawRestoredQuiz,
+          questions: sanitizeStoredQuestions(rawRestoredQuiz.questions),
+        }
+      : null;
+
+    const restoredWeek =
+      targetClass?.lastWeek ||
+      lastSession?.selectedWeek ||
+      restoredQuiz?.weekNumber ||
+      state.selectedWeek;
+
+    const mergedQuizzes = [...convertedQuizzes];
+    if (restoredQuiz && !mergedQuizzes.some((q) => q.id === restoredQuiz.id)) {
+      mergedQuizzes.unshift(restoredQuiz);
+    }
+    state.quizzes.forEach((q) => {
+      if (!mergedQuizzes.some((mq) => mq.weekNumber === q.weekNumber && mq.lessonTitle === q.lessonTitle)) {
+        mergedQuizzes.push(q);
+      }
+    });
+
+    set({
+      currentClass: {
+        ...state.currentClass,
+        id: effectiveClassId,
+        name: effectiveClassName,
+        teams: restoredTeams,
+      },
+      students: restoredStudents,
+      gameMode: restoredGameMode,
+      racers: restoredRacers,
+      selectedWeek: restoredWeek,
+      quizzes: mergedQuizzes,
+      currentQuiz: restoredQuiz,
+      activeQuestionIndex: 0,
+      currentQuestion: restoredQuiz?.questions?.[0] || state.currentQuestion,
     });
   },
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Question, Student, Team } from '../../types';
+import { stripOptionPrefix } from '../../services/geminiClientService';
 import { Sparkles, Timer, Flame, Zap, CheckCircle2, XCircle } from 'lucide-react';
 
 interface QuizModalProps {
@@ -164,7 +165,7 @@ export const QuizModal: React.FC<QuizModalProps> = ({
                   {col.label}
                 </span>
                 <span className="text-base sm:text-lg flex-1 font-semibold leading-snug">
-                  {opt}
+                  {stripOptionPrefix(opt)}
                 </span>
                 <span className="text-xs text-white/60 font-mono hidden md:inline">[{idx + 1}]</span>
               </button>

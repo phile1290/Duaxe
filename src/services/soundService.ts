@@ -1,5 +1,18 @@
+export interface BilingualSpeechChunk {
+  lang: 'vi' | 'en';
+  text: string;
+}
+
 class SoundSynthesizer {
   private ctx: AudioContext | null = null;
+  private speechInputFilter: BiquadFilterNode | null = null;
+  private speechPresenceEQ: BiquadFilterNode | null = null;
+  private speechMasterGain: GainNode | null = null;
+  private speechCompressor: DynamicsCompressorNode | null = null;
+  private activeSpeechSource: AudioBufferSourceNode | null = null;
+  private activeHtmlAudio: HTMLAudioElement | null = null;
+  private ttsBufferCache: Map<string, AudioBuffer> = new Map();
+
   private isMuted: boolean = false;
   private bgmTimer: number | null = null;
   private isBgmPlaying: boolean = false;
@@ -7,6 +20,13 @@ class SoundSynthesizer {
   private cachedVoices: SpeechSynthesisVoice[] = [];
   private speechQueueTimer: number | null = null;
   private currentSpeechSessionId: number = 0;
+
+  // Trạng thái âm thanh các chú vịt bơi dưới nước ngoài đời thực
+  private isDuckSwimmingPlaying: boolean = false;
+  private duckSwimInterval: number | null = null;
+  private duckSwimAmbientNodes: AudioNode[] = [];
+  private duckSwimMasterGain: GainNode | null = null;
+
   // Tốc độ đọc mặc định: 0.72 (Chậm rãi, to, rõ ràng từng chữ cho học sinh nghe)
   private speechRate: number = 0.72;
 
@@ -37,6 +57,24 @@ class SoundSynthesizer {
     return this.speechRate;
   }
 
+  /**
+   * Mở khóa AudioContext & cấu hình chế độ loa ngoài (playback) trên iOS / iPadOS / Android / Desktop
+   * ngay khi người dùng chạm vào nút BẮT ĐẦU hoặc nút Loa.
+   */
+  public unlockAudio(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const nav = window.navigator as any;
+      if (nav && nav.audioSession && nav.audioSession.type !== 'playback') {
+        nav.audioSession.type = 'playback';
+      }
+    } catch {}
+    const ctx = this.getContext();
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+  }
+
   private getContext(): AudioContext | null {
     if (this.isMuted) return null;
     if (!this.ctx) {
@@ -51,10 +89,55 @@ class SoundSynthesizer {
     return this.ctx;
   }
 
+  /**
+   * Chuỗi xử lý âm thanh giọng đọc phòng thu (High-Pass 85Hz + Vocal Presence EQ 2.8kHz + GainNode 3.2x + DynamicsCompressor)
+   * giúp giọng đọc Tiếng Việt và Tiếng Anh TO, RÕ RÀNG TỪNG ÂM TIẾT, VANG và KHÔNG BỊ RÈ trên mọi thiết bị.
+   */
+  private getSpeechOutputNode(ctx: AudioContext): AudioNode {
+    if (!this.speechInputFilter || !this.speechPresenceEQ || !this.speechMasterGain || !this.speechCompressor) {
+      // 1. Lọc bỏ tạp âm trầm dưới 85Hz để âm thanh trong trẻo
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 85;
+      highpass.Q.value = 0.7;
+
+      // 2. Tăng cường dải tần số giọng nói (2800Hz +4.5dB) giúp phụ âm và dấu thanh tiếng Việt / tiếng Anh cực kỳ sắc nét
+      const presenceEQ = ctx.createBiquadFilter();
+      presenceEQ.type = 'peaking';
+      presenceEQ.frequency.value = 2800;
+      presenceEQ.Q.value = 1.0;
+      presenceEQ.gain.value = 4.5;
+
+      // 3. Khuếch đại âm lượng giọng đọc lớn 320% (3.2x)
+      const gain = ctx.createGain();
+      gain.gain.value = 3.2;
+
+      // 4. Bộ nén âm lượng thông minh giữ âm thanh luôn to đều và chống vỡ tiếng
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -14;
+      compressor.knee.value = 8;
+      compressor.ratio.value = 6;
+      compressor.attack.value = 0.002;
+      compressor.release.value = 0.14;
+
+      highpass.connect(presenceEQ);
+      presenceEQ.connect(gain);
+      gain.connect(compressor);
+      compressor.connect(ctx.destination);
+
+      this.speechInputFilter = highpass;
+      this.speechPresenceEQ = presenceEQ;
+      this.speechMasterGain = gain;
+      this.speechCompressor = compressor;
+    }
+    return this.speechInputFilter;
+  }
+
   public toggleMute(): boolean {
     this.isMuted = !this.isMuted;
     if (this.isMuted) {
       this.stopCelebrationMusic();
+      this.stopDuckSwimmingSound();
       this.stopSpeech();
     }
     return this.isMuted;
@@ -69,886 +152,288 @@ class SoundSynthesizer {
   }
 
   /**
-   * Bảng phát âm chuẩn các chữ cái Tiếng Anh khi đọc từ viết tắt (Acronyms: AI, CPU, USB, HTML, URL...)
+   * Loại bỏ tiền tố A., B., C., D. bị lặp ở đầu đáp án
    */
-  private static readonly ENGLISH_LETTER_PHONETICS: Record<string, string> = {
-    A: 'Ây',
-    B: 'Bi',
-    C: 'Xi',
-    D: 'Đi',
-    E: 'I',
-    F: 'Ép',
-    G: 'Gi',
-    H: 'Hết',
-    I: 'Ai',
-    J: 'Giây',
-    K: 'Cây',
-    L: 'Eo',
-    M: 'Em',
-    N: 'En',
-    O: 'Âu',
-    P: 'Pi',
-    Q: 'Kiu',
-    R: 'A',
-    S: 'Ét',
-    T: 'Ti',
-    U: 'Iu',
-    V: 'Vi',
-    W: 'Đắp Bồ Iu',
-    X: 'Ích',
-    Y: 'Oai',
-    Z: 'Dét',
-  };
+  public stripOptionLabelPrefix(rawOption: string): string {
+    let text = String(rawOption || '').normalize('NFC').trim();
+    for (let i = 0; i < 3; i++) {
+      const next = text
+        .replace(/^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+[A-Da-d]\s*[.:)\-–—]?\s*/i, '')
+        .replace(/^\([A-Da-d]\)\s*[.:;\-–—]?\s*/, '')
+        .replace(/^\[[A-Da-d]\]\s*[.:;\-–—]?\s*/, '')
+        .replace(/^[A-Da-d]\s*[.:)]\s*/, '')
+        .replace(/^[A-Da-d]\s+[-–—]\s+/, '')
+        .trim();
+      if (next === text) break;
+      text = next;
+    }
+    return text || String(rawOption || '').normalize('NFC').trim();
+  }
 
   /**
-   * Kiểm tra một từ không dấu có cấu trúc âm tiết thuần Việt hay là từ Tiếng Anh
+   * Tập hợp từ vựng & thuật ngữ Tiếng Anh CHuyên Biệt (Tin học, Công nghệ, Kỹ năng số, Trí tuệ nhân tạo, Giao tiếp)
+   * Đã loại bỏ hoàn toàn các từ ngắn đồng âm với tiếng Việt (như 'in', 'do', 'so', 'to', 'no', 'an', 'on', 'at', 'up', 'by', 'or', 'am', 'it', 'my', 'me', 'he', 'be', 'can', 'may', 'man', 'long', 'sun', 'pot', 'cat', 'dog', 'bin', 'hi')
+   * để đảm bảo câu tiếng Việt ("máy in", "lý do", "so sánh", "đọc to", "ăn no") KHÔNG BAO GIỜ bị đọc nhầm sang giọng Anh!
    */
-  private isPureUnaccentedVietnameseWord(word: string): boolean {
-    const lower = word.toLowerCase();
-    const commonViUnaccented = new Set([
-      'va', 'la', 'co', 'khong', 'trong', 'cua', 'cho', 'voi', 'nhung', 'cac',
-      'mot', 'hai', 'ba', 'bon', 'nam', 'sau', 'bay', 'tam', 'chin', 'muoi',
-      'em', 'anh', 'chi', 'ban', 'thay', 'co', 'hoc', 'sinh', 'lop', 'truong',
-      'bai', 'mon', 'tin', 'cong', 'nghe', 'ky', 'nang', 'so', 'tri', 'tue',
-      'nhan', 'tao', 'may', 'tinh', 'dien', 'thoai', 'mang', 'anh', 'hinh',
-      'chu', 'so', 'chon', 'dap', 'an', 'dung', 'sai', 'cau', 'hoi', 'nao',
-      'giup', 'dung', 'de', 'lam', 'gi', 'khi', 'nao', 'o', 'dau', 'nhu',
-      'the', 'nao', 'vi', 'sao', 'tai', 'sao', 'bao', 'nhieu', 'hay', 'hoac',
-      'neu', 'thi', 'ma', 'ra', 'vao', 'len', 'xuong', 'trai', 'phai', 'tren',
-      'duoi', 'giua', 'truoc', 'sau', 'ngoai', 'بن', 'ben', 'canh', 'goc',
-      'nut', 'bam', 'nhay', 'chuot', 'ban', 'phim', 'man', 'loa', 'tai', 'nghe',
-      'day', 'cap', 'nguon', 'pin', 'sac', 'mo', 'tat', 'bat', 'luu', 'xoa',
-      'sua', 'them', 'bot', 'tim', 'kiem', 'xem', 'nghe', 'doc', 'viet', 've',
-      'to', 'mau', 'cat', 'dan', 'sao', 'chep', 'di', 'chuyen', 'doi', 'ten',
-    ]);
-    if (commonViUnaccented.has(lower)) return true;
+  private static readonly KNOWN_ENGLISH_WORDS = new Set<string>([
+    'chatgpt', 'gpt', 'openai', 'youtube', 'youtuber', 'youtubekids', 'google', 'chrome', 'chromium',
+    'microsoft', 'windows', 'window', 'powerpoint', 'word', 'excel', 'access', 'outlook', 'onenote',
+    'onedrive', 'sharepoint', 'scratch', 'python', 'javascript', 'java', 'html', 'css', 'paint',
+    'canva', 'capcut', 'photoshop', 'illustrator', 'premiere', 'audacity', 'unikey', 'vietkey',
+    'telex', 'vni', 'unicode', 'firefox', 'safari', 'edge', 'opera', 'brave', 'explorer', 'internet',
+    'intranet', 'ethernet', 'website', 'websites', 'web', 'webpage', 'browser', 'browsers', 'email',
+    'emails', 'gmail', 'yahoo', 'icloud', 'wifi', 'wireless', 'bluetooth', 'airdrop', 'hotspot',
+    'facebook', 'tiktok', 'instagram', 'messenger', 'whatsapp', 'telegram', 'viber', 'zalo', 'zoom',
+    'teams', 'skype', 'discord', 'twitter', 'linkedin', 'pinterest', 'spotify', 'netflix', 'shopee',
+    'lazada', 'tiki', 'grab', 'gemini', 'copilot', 'claude', 'midjourney', 'dalle', 'sora', 'deepseek',
+    'meta', 'apple', 'samsung', 'sony', 'intel', 'amd', 'nvidia', 'asus', 'acer', 'lenovo', 'dell',
+    'hp', 'canon', 'epson', 'siri', 'alexa', 'cortana', 'bixby', 'chatbot', 'chatbots', 'chat', 'bot',
+    'prompt', 'prompts', 'deepfake', 'algorithm', 'algorithms', 'robot', 'robots', 'robotics', 'drone',
+    'sensor', 'sensors', 'motor', 'autopilot', 'iot', 'smart', 'smartphone', 'smartphones', 'smarthome',
+    'smartwatch', 'smarttv', 'laptop', 'laptops', 'desktop', 'pc', 'macbook', 'imac', 'tablet',
+    'tablets', 'ipad', 'iphone', 'ipod', 'android', 'ios', 'linux', 'ubuntu', 'macos', 'cpu', 'gpu',
+    'ram', 'rom', 'ssd', 'hdd', 'usb', 'hdmi', 'vga', 'led', 'lcd', 'oled', 'lan', 'wan', 'wlan',
+    'modem', 'router', 'switch', 'hub', 'server', 'servers', 'client', 'cloud', 'database', 'data',
+    'bigdata', 'file', 'files', 'folder', 'folders', 'directory', 'drive', 'disk', 'icon', 'icons',
+    'shortcut', 'taskbar', 'toolbar', 'menubar', 'statusbar', 'ribbon', 'menu', 'start', 'stop',
+    'mouse', 'mousepad', 'touchpad', 'touchscreen', 'keyboard', 'keypad', 'key', 'keys', 'monitor',
+    'screen', 'display', 'printer', 'scanner', 'speaker', 'speakers', 'headphone', 'headphones',
+    'headset', 'earphone', 'airpods', 'microphone', 'mic', 'webcam', 'camera', 'projector', 'cable',
+    'adapter', 'charger', 'battery', 'power', 'button', 'buttons', 'click', 'doubleclick', 'rightclick',
+    'scroll', 'wheel', 'scrollwheel', 'context', 'cursor', 'optical', 'ergonomic', 'laser', 'wirelessmouse',
+    'drag', 'drop', 'enter', 'shift', 'ctrl', 'control', 'alt', 'space', 'spacebar',
+    'backspace', 'delete', 'del', 'insert', 'esc', 'escape', 'tab', 'capslock', 'numlock', 'home',
+    'end', 'pageup', 'pagedown', 'copy', 'paste', 'cut', 'undo', 'redo', 'save', 'open', 'close',
+    'new', 'print', 'find', 'replace', 'search', 'select', 'edit', 'view', 'review', 'help', 'format',
+    'font', 'size', 'color', 'colors', 'bold', 'italic', 'underline', 'align', 'left', 'right',
+    'center', 'justify', 'slide', 'slides', 'slideshow', 'animation', 'animations', 'transition',
+    'transitions', 'layout', 'design', 'template', 'templates', 'theme', 'themes', 'table', 'tables',
+    'chart', 'charts', 'graph', 'shape', 'shapes', 'image', 'images', 'picture', 'pictures', 'photo',
+    'photos', 'video', 'videos', 'audio', 'music', 'sound', 'sounds', 'voice', 'text', 'box',
+    'textbox', 'wordart', 'smartart', 'clipart', 'header', 'footer', 'page', 'pages', 'document',
+    'documents', 'presentation', 'spreadsheet', 'workbook', 'worksheet', 'sheet', 'sheets', 'cell',
+    'cells', 'row', 'rows', 'column', 'columns', 'formula', 'formulas', 'function', 'functions',
+    'sum', 'average', 'max', 'min', 'count', 'block', 'blocks', 'sprite', 'sprites', 'stage',
+    'backdrop', 'backdrops', 'costume', 'costumes', 'script', 'scripts', 'code', 'coding', 'program',
+    'programming', 'programmer', 'bug', 'bugs', 'debug', 'debugging', 'loop', 'loops', 'repeat',
+    'forever', 'wait', 'if', 'then', 'else', 'until', 'when', 'clicked', 'pressed', 'flag', 'green',
+    'red', 'blue', 'yellow', 'orange', 'purple', 'pink', 'black', 'white', 'move', 'steps', 'step',
+    'turn', 'degrees', 'degree', 'point', 'direction', 'glide', 'seconds', 'second', 'say', 'think',
+    'show', 'hide', 'next', 'effect', 'volume', 'pitch', 'event', 'events', 'motion', 'looks',
+    'sensing', 'touching', 'pointer', 'ask', 'answer', 'timer', 'operator', 'operators', 'random',
+    'join', 'letter', 'length', 'mod', 'round', 'variable', 'variables', 'list', 'lists', 'set',
+    'change', 'software', 'hardware', 'firmware', 'system', 'operating', 'application', 'applications',
+    'app', 'apps', 'game', 'games', 'gaming', 'online', 'offline', 'download', 'upload', 'link',
+    'links', 'hyperlink', 'url', 'http', 'https', 'www', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt',
+    'pptx', 'txt', 'jpg', 'jpeg', 'png', 'gif', 'svg', 'mp3', 'mp4', 'wav', 'avi', 'zip', 'rar',
+    'exe', 'account', 'accounts', 'login', 'logout', 'signin', 'signup', 'username', 'user', 'users',
+    'password', 'passwords', 'otp', 'profile', 'setting', 'settings', 'privacy', 'security', 'safety',
+    'safe', 'unsafe', 'antivirus', 'virus', 'malware', 'trojan', 'spyware', 'hacker', 'hack', 'spam',
+    'phishing', 'scam', 'firewall', 'backup', 'restore', 'update', 'upgrade', 'install', 'uninstall',
+    'setup', 'reset', 'restart', 'shutdown', 'sleep', 'lock', 'unlock', 'share', 'like', 'comment',
+    'post', 'feed', 'story', 'reel', 'reels', 'livestream', 'stream', 'podcast', 'blog', 'vlog',
+    'digital', 'citizen', 'copyright', 'license', 'creative', 'commons', 'netiquette', 'cyberbullying',
+    'computer', 'science', 'technology', 'information', 'network', 'wirelessnetwork', 'hello', 'world',
+    'yes', 'ok', 'okay', 'true', 'false', 'input', 'output', 'process', 'storage',
+    'memory', 'brush', 'eraser', 'pencil', 'fill', 'line', 'curve', 'oval', 'circle', 'rectangle',
+    'square', 'triangle', 'polygon', 'star', 'heart', 'arrow', 'machine', 'learning', 'deep',
+    'artificial', 'intelligence', 'virtual', 'reality', 'augmented', 'cyber', 'social', 'media',
+    'call', 'qr', 'face', 'touch', 'double', 'recycle', 'panel', 'manager', 'engine', 'solar',
+    'wind', 'turbine', 'plus', 'minus', 'pixel', 'pixels', 'vector', 'bitmap', 'layer', 'layers',
+    'clipboard', 'dialog', 'popup', 'tooltip', 'hover', 'fullscreen', 'minimize', 'maximize',
+    // Unambiguous English grammar & question words
+    'the', 'is', 'are', 'was', 'were', 'been', 'being', 'have', 'has', 'had',
+    'does', 'did', 'will', 'would', 'shall', 'should', 'could', 'might', 'must',
+    'what', 'which', 'who', 'whom', 'whose', 'where', 'why', 'how', 'this', 'that', 'these',
+    'those', 'your', 'his', 'her', 'its', 'our', 'their', 'him', 'us', 'them', 'you',
+    'we', 'they', 'she', 'and', 'but', 'not', 'because', 'for', 'with',
+    'without', 'from', 'into', 'onto', 'upon', 'about', 'above', 'below', 'under', 'over', 'between',
+    'among', 'through', 'during', 'before', 'after', 'since', 'while', 'of',
+    'down', 'out', 'off', 'all', 'any', 'both', 'each', 'every', 'few', 'many', 'more',
+    'most', 'other', 'another', 'some', 'such', 'nor', 'only', 'own', 'same', 'than', 'too',
+    'very', 'just', 'now', 'also', 'here', 'there', 'always', 'never', 'often', 'sometimes', 'usually',
+    'good', 'bad', 'best', 'better', 'first', 'last', 'great', 'little', 'old',
+    'big', 'high', 'different', 'small', 'large', 'early', 'young', 'important', 'public', 'able',
+    'student', 'students', 'teacher', 'teachers', 'school', 'classroom', 'lesson', 'question',
+    'questions', 'option', 'options', 'correct', 'wrong', 'choose', 'read', 'write', 'speak', 'listen',
+    'watch', 'play', 'work', 'study', 'learn', 'use', 'used', 'using', 'make', 'made', 'take', 'know',
+    'get', 'give', 'go', 'come', 'see', 'look', 'want', 'need', 'try', 'keep', 'put', 'mean', 'means',
+    'stand', 'stands', 'called', 'name', 'number', 'numbers', 'part', 'parts', 'place', 'way', 'day',
+    'time', 'year', 'years', 'thing', 'things', 'woman', 'child', 'children', 'life', 'hand',
+    'eye', 'eyes', 'head', 'body', 'water', 'food', 'tree', 'plant', 'flower', 'soil',
+    'light', 'air', 'animal', 'animals', 'duck', 'ducks', 'bird', 'fish',
+  ]);
 
-    // Nếu chứa các ký tự không có trong tiếng Việt (f, j, w, z) -> Chắc chắn là tiếng Anh
-    if (/[fjwz]/i.test(lower)) return false;
+  /**
+   * Các từ ngắn vừa có trong tiếng Anh vừa trùng với từ tiếng Việt (VD: "in", "to", "do", "so", "no", "on", "an", "at", "up", "by", "or")
+   * Mặc định luôn là Tiếng Việt ('vi'), CHỈ chuyển sang Tiếng Anh ('en') khi đứng cạnh một từ Tiếng Anh rõ ràng (VD: "Drag and drop", "Click on", "Zoom in", "Recycle Bin")!
+   */
+  private static readonly AMBIGUOUS_EN_CONNECTORS = new Set<string>([
+    'in', 'on', 'at', 'to', 'up', 'by', 'or', 'do', 'so', 'no', 'an', 'am', 'it', 'my', 'me', 'he', 'be', 'bin',
+  ]);
 
-    // Kiểm tra cấu trúc âm tiết Tiếng Việt chuẩn: [Phụ âm đầu] + [Nguyên âm] + [Phụ âm cuối]
+  /**
+   * Các từ tiếng Việt không dấu hoặc từ tiếng Việt phổ biến (để đảm bảo 100% không bao giờ nhận nhầm là tiếng Anh)
+   */
+  private static readonly COMMON_VI_UNACCENTED = new Set<string>([
+    'va', 'la', 'co', 'khong', 'trong', 'cua', 'cho', 'voi', 'nhung', 'cac',
+    'mot', 'hai', 'ba', 'bon', 'nam', 'sau', 'bay', 'tam', 'chin', 'muoi',
+    'em', 'anh', 'chi', 'ban', 'thay', 'hoc', 'sinh', 'lop', 'truong',
+    'bai', 'mon', 'tin', 'cong', 'nghe', 'ky', 'nang', 'so', 'tri', 'tue',
+    'nhan', 'tao', 'may', 'tinh', 'dien', 'thoai', 'mang', 'hinh',
+    'chu', 'chon', 'dap', 'an', 'dung', 'sai', 'cau', 'hoi', 'nao',
+    'giup', 'de', 'lam', 'gi', 'khi', 'o', 'dau', 'nhu',
+    'the', 'vi', 'sao', 'tai', 'bao', 'nhieu', 'hay', 'hoac',
+    'neu', 'thi', 'ma', 'ra', 'vao', 'len', 'xuong', 'trai', 'phai', 'tren',
+    'duoi', 'giua', 'truoc', 'ngoai', 'ben', 'canh', 'goc',
+    'nut', 'bam', 'nhay', 'chuot', 'phim', 'man', 'loa', 'tai', 'nghe',
+    'day', 'cap', 'nguon', 'sac', 'mo', 'tat', 'bat', 'luu', 'xoa',
+    'sua', 'them', 'bot', 'tim', 'kiem', 'xem', 'doc', 'viet', 've',
+    'to', 'mau', 'cat', 'dan', 'chep', 'di', 'chuyen', 'doi', 'ten',
+    'in', 'do', 'no', 'on', 'at', 'up', 'by', 'or', 'am', 'it', 'my', 'me', 'he', 'be',
+    'can', 'may', 'man', 'long', 'sun', 'pot', 'dog', 'hi', 'lan', 'con', 'tro', 'keo', 'tha',
+  ]);
+
+  /**
+   * Kiểm tra xem một từ có chứa dấu tiếng Việt hay không (Đã chuẩn hóa Unicode NFC để bắt chính xác 100% mọi dấu tiếng Việt)
+   */
+  private hasVietnameseDiacritics(word: string): boolean {
+    const nfc = String(word || '').normalize('NFC');
+    return /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(
+      nfc
+    );
+  }
+
+  /**
+   * Kiểm tra một từ không dấu có phải là từ Tiếng Anh chắc chắn hay không
+   */
+  private isEnglishWordToken(rawWord: string): boolean {
+    const nfcWord = String(rawWord || '').normalize('NFC');
+    const clean = nfcWord.replace(/^[^A-Za-zÀ-ỹ0-9]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
+    if (!clean) return false;
+    if (this.hasVietnameseDiacritics(clean)) return false;
+    if (/^\d+$/.test(clean)) return false;
+
+    const lower = clean.toLowerCase();
+
+    // Nếu nằm trong danh sách từ tiếng Việt phổ biến hoặc từ đồng âm -> Không tự coi là tiếng Anh khi đứng một mình
+    if (SoundSynthesizer.AMBIGUOUS_EN_CONNECTORS.has(lower)) {
+      return false;
+    }
+
+    // Nếu nằm trong từ điển Tiếng Anh chuyên biệt -> Chắc chắn 100% là Tiếng Anh
+    if (SoundSynthesizer.KNOWN_ENGLISH_WORDS.has(lower)) {
+      return true;
+    }
+
+    if (SoundSynthesizer.COMMON_VI_UNACCENTED.has(lower)) {
+      return false;
+    }
+
+    // Các từ có chữ cái f, j, w, z (không tồn tại trong âm tiết thuần Việt) -> Tiếng Anh
+    if (/[fjwz]/i.test(lower)) {
+      return true;
+    }
+
+    // Các từ viết tắt IN HOA từ 2 đến 6 ký tự (VD: CPU, GPU, USB, RAM, ROM, HTML, HTTP, AI, IoT, BIOS, LED, LCD)
+    if (/^[A-Z]{2,6}$/.test(clean) && !SoundSynthesizer.COMMON_VI_UNACCENTED.has(lower)) {
+      return true;
+    }
+
+    // Các từ ghép CamelCase như PowerPoint, YouTube, OneDrive, ChatGPT, iPhone, iPad, MacBook
+    if (/[a-z][A-Z]/.test(clean) || /[A-Za-z]\d+|\d+[A-Za-z]/.test(clean)) {
+      return true;
+    }
+
+    if (lower.length <= 2) {
+      return false;
+    }
+
+    // Kiểm tra cấu trúc âm tiết Tiếng Việt chuẩn: Nếu không khớp cấu trúc âm tiết Tiếng Việt -> là từ Tiếng Anh!
     const viSyllableRegex =
-      /^(ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnpqrstvx])?(a|e|i|o|u|y|ai|ao|au|ay|au|eo|eu|ia|ie|iu|oa|oe|oi|oo|ua|ue|ui|uo|uu|uy|uya|uye|uoi|uou)(c|ch|m|n|ng|nh|p|t)?$/i;
-    return viSyllableRegex.test(lower);
+      /^(ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnpqrstvx])?(a|e|i|o|u|y|ai|ao|au|ay|eo|eu|ia|ie|iu|oa|oe|oi|oo|ua|ue|ui|uo|uu|uy|uya|uye|uoi|uou)(c|ch|m|n|ng|nh|p|t)?$/i;
+    return !viSyllableRegex.test(lower);
   }
 
   /**
-   * Bộ chuyển đổi Quy tắc Ngữ âm Tiếng Anh sang Tiếng Việt (English Grapheme-to-Phoneme Transducer)
-   * Dùng cho bất kỳ từ Tiếng Anh mới nào chưa có trong từ điển cố định để máy luôn đọc lưu loát, chuẩn xác!
+   * Chuẩn hóa cụm từ Tiếng Anh để giọng đọc Tiếng Anh bản xứ (en-US) phát âm tự nhiên, chuẩn xác nhất
+   * (Ví dụ: ChatGPT -> Chat G P T, OpenAI -> Open A I, CPU -> C P U, USB -> U S B)
    */
-  private transduceUnknownEnglishWord(word: string): string {
-    // 1. Nếu là từ viết tắt IN HOA (2 đến 5 ký tự, VD: DBMS, BIOS, SMTP, API, SDK, SQL, RGB, LED)
-    if (/^[A-Z]{2,5}$/.test(word) && !this.isPureUnaccentedVietnameseWord(word)) {
-      return word
-        .split('')
-        .map((ch) => SoundSynthesizer.ENGLISH_LETTER_PHONETICS[ch] || ch)
-        .join(' ');
-    }
+  private formatEnglishChunkForNativePronunciation(enText: string): string {
+    const formatted = String(enText || '')
+      .normalize('NFC')
+      .replace(/\bchat\s*[-_.]?\s*gpt\b/gi, 'Chat G P T')
+      .replace(/\bopen\s*[-_.]?\s*ai\b/gi, 'Open A I')
+      .replace(/\byou\s*[-_.]?\s*tube\b/gi, 'YouTube')
+      .replace(/\bpower\s*[-_.]?\s*point\b/gi, 'PowerPoint')
+      .replace(/\bone\s*[-_.]?\s*drive\b/gi, 'OneDrive')
+      .replace(/\btik\s*[-_.]?\s*tok\b/gi, 'TikTok')
+      .replace(/\bcap\s*[-_.]?\s*cut\b/gi, 'CapCut')
+      .replace(/\bwi\s*[-_.]?\s*fi\b/gi, 'Wi-Fi')
+      .replace(/\bctrl\b/gi, 'Control')
+      .replace(/\balt\b/gi, 'Alt')
+      .replace(/\besc\b/gi, 'Escape')
+      .replace(/\bdel\b/gi, 'Delete')
+      .replace(/\bcpu\b/gi, 'C P U')
+      .replace(/\bgpu\b/gi, 'G P U')
+      .replace(/\busb\b/gi, 'U S B')
+      .replace(/\bssd\b/gi, 'S S D')
+      .replace(/\bhdd\b/gi, 'H D D')
+      .replace(/\bhdmi\b/gi, 'H D M I')
+      .replace(/\bvga\b/gi, 'V G A')
+      .replace(/\blcd\b/gi, 'L C D')
+      .replace(/\bhtml\b/gi, 'H T M L')
+      .replace(/\bcss\b/gi, 'C S S')
+      .replace(/\burl\b/gi, 'U R L')
+      .replace(/\bhttps\b/gi, 'H T T P S')
+      .replace(/\bhttp\b/gi, 'H T T P')
+      .replace(/\bwww\b/gi, 'W W W')
+      .replace(/\bpdf\b/gi, 'P D F')
+      .replace(/\biot\b/gi, 'I O T')
+      .replace(/\bqr\b/gi, 'Q R')
+      .replace(/\bai\b/g, 'A I')
+      .replace(/\bAI\b/g, 'A I');
 
-    const lower = word.toLowerCase();
-    // Nếu là từ thuần Việt không dấu hoặc quá ngắn (1 ký tự) thì giữ nguyên
-    if (lower.length <= 1 || this.isPureUnaccentedVietnameseWord(lower)) {
-      return word;
-    }
-
-    // 2. Chuyển đổi các cụm âm tiết Tiếng Anh phổ biến sang phiên âm Tiếng Việt tự nhiên
-    let p = lower;
-    p = p
-      .replace(/tion\b/g, ' sần')
-      .replace(/sion\b/g, ' dần')
-      .replace(/ture\b/g, ' chờ')
-      .replace(/ment\b/g, ' mần')
-      .replace(/ness\b/g, ' nít')
-      .replace(/able\b/g, ' ơ bồ')
-      .replace(/ible\b/g, ' ơ bồ')
-      .replace(/less\b/g, ' lít')
-      .replace(/ful\b/g, ' phun')
-      .replace(/ing\b/g, ' inh')
-      .replace(/ed\b/g, '')
-      .replace(/er\b/g, ' ơ')
-      .replace(/or\b/g, ' ơ')
-      .replace(/ar\b/g, ' a')
-      .replace(/le\b/g, ' ồ')
-      .replace(/igh/g, 'ai')
-      .replace(/ough/g, 'ao')
-      .replace(/au/g, 'o')
-      .replace(/aw/g, 'o')
-      .replace(/oo/g, 'u')
-      .replace(/ee/g, 'i')
-      .replace(/ea/g, 'i')
-      .replace(/oa/g, 'âu')
-      .replace(/ou/g, 'ao')
-      .replace(/ow/g, 'ao')
-      .replace(/ai/g, 'ây')
-      .replace(/ay/g, 'ây')
-      .replace(/oi/g, 'oi')
-      .replace(/oy/g, 'oi')
-      .replace(/ew/g, 'iu')
-      .replace(/^kn/g, 'n')
-      .replace(/^wr/g, 'r')
-      .replace(/^wh/g, 'gu')
-      .replace(/sh/g, 's')
-      .replace(/ch/g, 'ch')
-      .replace(/th/g, 'th')
-      .replace(/ph/g, 'ph')
-      .replace(/ck/g, 'c')
-      .replace(/qu/g, 'qu')
-      .replace(/^w/g, 'gu')
-      .replace(/w/g, 'u')
-      .replace(/^j/g, 'gi')
-      .replace(/j/g, 'd')
-      .replace(/f/g, 'ph')
-      .replace(/z/g, 'd')
-      .replace(/v/g, 'v')
-      .replace(/x/g, 'x');
-
-    // Xử lý phụ âm cuối tiếng Anh để bộ đọc tiếng Việt không bị nghẹn âm
-    p = p
-      .replace(/k\b/g, 'c')
-      .replace(/d\b/g, 't')
-      .replace(/b\b/g, 'p')
-      .replace(/g\b/g, 'c')
-      .replace(/l\b/g, 'n')
-      .replace(/[srfv]\b/g, '');
-
-    return p.replace(/\s+/g, ' ').trim() || word;
+    return formatted.replace(/\s+/g, ' ').trim();
   }
 
   /**
-   * Từ điển phiên âm chuẩn xác các từ vựng & thuật ngữ Tiếng Anh (Tin học, Công nghệ, Kỹ năng số, Trí tuệ nhân tạo, Giao tiếp)
-   * giúp bộ đọc phát âm chuẩn xác tuyệt đối và lưu loát cả Tiếng Anh lẫn Tiếng Việt (VD: "ChatGPT", "YouTube", "PowerPoint", "Word", "Google"...)
+   * Tiền xử lý chuẩn hóa Unicode NFC, dấu nhấn mạnh (*từ*), dấu gạch chéo (lên/xuống -> lên hoặc xuống),
+   * các ký hiệu toán học, phím tắt và từ viết tắt tiếng Việt trước khi tách câu song ngữ
    */
-  private applyEnglishPhoneticsForVietnameseTTS(input: string): string {
-    let text = input;
-
-    // 0. Tách các từ ghép CamelCase hoặc Chữ+Số dính liền (VD: ChatGPT4 -> ChatGPT 4, YouTubeKids -> YouTube Kids, iPhone15 -> iPhone 15)
-    text = text
-      .replace(/chat\s*[-_.]?\s*gpt/gi, 'ChatGPT')
-      .replace(/you\s*[-_.]?\s*tube/gi, 'YouTube')
-      .replace(/power\s*[-_.]?\s*point/gi, 'PowerPoint')
-      .replace(/open\s*[-_.]?\s*ai/gi, 'OpenAI')
-      .replace(/one\s*[-_.]?\s*drive/gi, 'OneDrive')
-      .replace(/tik\s*[-_.]?\s*tok/gi, 'TikTok')
-      .replace(/cap\s*[-_.]?\s*cut/gi, 'CapCut')
-      .replace(/face\s*[-_.]?\s*book/gi, 'Facebook')
-      .replace(/([A-Za-z])(\d)/g, '$1 $2')
-      .replace(/(\d)([A-Za-z])/g, '$1 $2');
-
-    // 1. Xử lý các tổ hợp phím tắt thông dụng (Ctrl + C, Ctrl + V, Alt + F4...)
-    text = text
-      .replace(/\b(ctrl|control)\s*\+\s*([a-zA-Z])\b/gi, (_, _ctrl, key) => {
-        const upper = String(key).toUpperCase();
-        const keyPhonetic = SoundSynthesizer.ENGLISH_LETTER_PHONETICS[upper] || upper;
-        return `Cơn trôn cộng ${keyPhonetic}`;
-      })
-      .replace(/\balt\s*\+\s*f(\d+)\b/gi, 'An cộng Ép $1')
-      .replace(/\bshift\s*\+\s*([a-zA-Z])\b/gi, (_, key) => {
-        const upper = String(key).toUpperCase();
-        const keyPhonetic = SoundSynthesizer.ENGLISH_LETTER_PHONETICS[upper] || upper;
-        return `Síp cộng ${keyPhonetic}`;
-      });
-
-    // 2. Xử lý tên miền / địa chỉ web (.com, .vn, .edu.vn, .org, .net)
-    text = text
-      .replace(/\.edu\.vn\b/gi, ' chấm ê đu chấm vi en')
-      .replace(/\.gov\.vn\b/gi, ' chấm gốp chấm vi en')
-      .replace(/\.com\.vn\b/gi, ' chấm com chấm vi en')
-      .replace(/\.vn\b/gi, ' chấm vi en')
-      .replace(/\.com\b/gi, ' chấm com')
-      .replace(/\.org\b/gi, ' chấm o rờ gờ')
-      .replace(/\.net\b/gi, ' chấm nét');
-
-    // 3. Xử lý từ "AI" (Trí tuệ nhân tạo) khi viết hoa "AI" hoặc đi kèm ngữ cảnh công nghệ
-    text = text.replace(
-      /\b(trí tuệ nhân tạo|công nghệ|ứng dụng|mô hình|trợ lý|trợ lý ảo|hệ thống|công cụ|phần mềm|thời đại|chatbot|robot|camera|loa|tính năng|sử dụng|học)\s+ai\b/gi,
-      '$1 Ây Ai'
-    );
-    text = text.replace(/\bAI\b/g, 'Ây Ai');
-    text = text.replace(/\bA\.I\.?\b/gi, 'Ây Ai');
-
-    // 4. Danh sách cụm từ tiếng Anh nhiều từ (ưu tiên thay thế trước)
-    // Lưu ý: Trong giọng đọc Tiếng Việt chuẩn, âm /juː/ ("You") phải viết là "Iu" ("Iu Túp") để không bị đọc thành âm /z/ ("Ziu Túp")
-    const multiWordMap: Array<[RegExp, string]> = [
-      [/\bchat\s*gpt\b/gi, 'Chát Gi Pi Ti'],
-      [/\bopen\s*ai\b/gi, 'Ô Pân Ây Ai'],
-      [/\byou\s*tube\s+kids\b/gi, 'Iu Túp Kít'],
-      [/\byou\s*tube\b/gi, 'Iu Túp'],
-      [/\bmicrosoft\s+word\b/gi, 'Mai Crô Sóp Guớt'],
-      [/\bmicrosoft\s+excel\b/gi, 'Mai Crô Sóp Ếch Xeo'],
-      [/\bmicrosoft\s+powerpoint\b/gi, 'Mai Crô Sóp Pao Ơ Pôi'],
-      [/\bmicrosoft\s+paint\b/gi, 'Mai Crô Sóp Pên'],
-      [/\bmicrosoft\s+edge\b/gi, 'Mai Crô Sóp Ét'],
-      [/\bmicrosoft\s+teams\b/gi, 'Mai Crô Sóp Tim'],
-      [/\bmicrosoft\s+windows\b/gi, 'Mai Crô Sóp Uyn Đâu'],
-      [/\bpower\s+point\b/gi, 'Pao Ơ Pôi'],
-      [/\bgoogle\s+chrome\b/gi, 'Gu Gồ Crôm'],
-      [/\bgoogle\s+search\b/gi, 'Gu Gồ Sớt'],
-      [/\bgoogle\s+drive\b/gi, 'Gu Gồ Đờ Rai'],
-      [/\bgoogle\s+docs\b/gi, 'Gu Gồ Đốc'],
-      [/\bgoogle\s+sheets\b/gi, 'Gu Gồ Sít'],
-      [/\bgoogle\s+slides\b/gi, 'Gu Gồ Xờ Lai'],
-      [/\bgoogle\s+meet\b/gi, 'Gu Gồ Mít'],
-      [/\bgoogle\s+maps\b/gi, 'Gu Gồ Máp'],
-      [/\bgoogle\s+translate\b/gi, 'Gu Gồ Tran Xờ Lết'],
-      [/\bgoogle\s+earth\b/gi, 'Gu Gồ Ớt'],
-      [/\bsmart\s+home\b/gi, 'Smát Hôm'],
-      [/\bsmart\s+phone\b/gi, 'Smát Phôn'],
-      [/\bsmart\s+tv\b/gi, 'Smát Ti Vi'],
-      [/\bsmart\s+watch\b/gi, 'Smát Guót'],
-      [/\bmachine\s+learning\b/gi, 'Mơ Sin Lơn Ninh'],
-      [/\bdeep\s+learning\b/gi, 'Đíp Lơn Ninh'],
-      [/\bartificial\s+intelligence\b/gi, 'A Ti Phi Sồ In Te Li Giần'],
-      [/\bbig\s+data\b/gi, 'Bích Đây Ta'],
-      [/\bvirtual\s+reality\b/gi, 'Vơ Chu Ồ Ri A Li Ti'],
-      [/\baugmented\s+reality\b/gi, 'Óc Men Tựt Ri A Li Ti'],
-      [/\bcyber\s+security\b/gi, 'Sai Bơ Si Kiu Ri Ti'],
-      [/\bsocial\s+media\b/gi, 'Xô Sồ Mi Đi A'],
-      [/\bvideo\s+call\b/gi, 'Vi Đi Ô Côn'],
-      [/\bqr\s+code\b/gi, 'Quy A Cốt'],
-      [/\bface\s+id\b/gi, 'Phây Ai Đi'],
-      [/\btouch\s+id\b/gi, 'Tắt Ai Đi'],
-      [/\bdouble\s+click\b/gi, 'Đắp Bồ Cờ Lích'],
-      [/\bright\s+click\b/gi, 'Rai Cờ Lích'],
-      [/\bleft\s+click\b/gi, 'Lép Cờ Lích'],
-      [/\bdrag\s+and\s+drop\b/gi, 'Đờ Rác En Đờ Róp'],
-      [/\bspace\s+bar\b/gi, 'Xờ Pây Ba'],
-      [/\bhard\s+drive\b/gi, 'Hát Đờ Rai'],
-      [/\bhard\s+disk\b/gi, 'Hát Đít'],
-      [/\brecycle\s+bin\b/gi, 'Ri Sai Cồ Bin'],
-      [/\bcontrol\s+panel\b/gi, 'Cơn Trôn Pa Nô'],
-      [/\bfile\s+explorer\b/gi, 'Phai Ích Pờ Lo Rơ'],
-      [/\bwindows\s+explorer\b/gi, 'Uyn Đâu Ích Pờ Lo Rơ'],
-      [/\btask\s+manager\b/gi, 'Tát Ma Nơ Giơ'],
-      [/\bstart\s+menu\b/gi, 'Xờ Tát Mê Nu'],
-      [/\bsearch\s+engine\b/gi, 'Sớt En Gin'],
-      [/\bhello\s+world\b/gi, 'Hê Lô Guơ'],
-      [/\bgreen\s+flag\b/gi, 'Gờ Rin Phờ Lác'],
-      [/\bsolar\s+panel\b/gi, 'Xô La Pa Nô'],
-      [/\bwind\s+turbine\b/gi, 'Uyn Tơ Bin'],
-      [/\bwi\s*-\s*fi\b/gi, 'Oai Phai'],
-      [/\be\s*-\s*mail\b/gi, 'I Mêu'],
-      [/\bblu\s*-\s*ray\b/gi, 'Bờ Lu Rây'],
-    ];
-
-    for (const [pattern, replacement] of multiWordMap) {
-      text = text.replace(pattern, replacement);
-    }
-
-    // 5. Từ điển từ đơn tiếng Anh & thuật ngữ SGK Tin học - Công nghệ - Kỹ năng số - Trí tuệ nhân tạo
-    const singleWordDictionary: Record<string, string> = {
-      chatgpt: 'Chát Gi Pi Ti',
-      gpt: 'Gi Pi Ti',
-      youtube: 'Iu Túp',
-      youtuber: 'Iu Túp Bơ',
-      youtubekids: 'Iu Túp Kít',
-      google: 'Gu Gồ',
-      chrome: 'Crôm',
-      chromium: 'Crô Mi Um',
-      microsoft: 'Mai Crô Sóp',
-      windows: 'Uyn Đâu',
-      window: 'Uyn Đâu',
-      powerpoint: 'Pao Ơ Pôi',
-      word: 'Guớt',
-      excel: 'Ếch Xeo',
-      access: 'Ắc Xét',
-      outlook: 'Ao Lúc',
-      onenote: 'Oăn Nốt',
-      onedrive: 'Oăn Đờ Rai',
-      sharepoint: 'Se Pôi',
-      scratch: 'Xcờ Rát',
-      python: 'Pai Thon',
-      javascript: 'Gia Va Xcờ Ríp',
-      java: 'Gia Va',
-      paint: 'Pên',
-      canva: 'Can Va',
-      capcut: 'Cáp Cắt',
-      photoshop: 'Phô Tô Sóp',
-      illustrator: 'I Lút Xờ Trây Tơ',
-      premiere: 'Pờ Rê Mi E',
-      audacity: 'O Đa Xi Ti',
-      unikey: 'Iu Ni Ki',
-      vietkey: 'Việt Ki',
-      telex: 'Tê Lếch',
-      vni: 'Vi En Ai',
-      unicode: 'Iu Ni Cốt',
-      coccoc: 'Cốc Cốc',
-      firefox: 'Phai Phóc',
-      safari: 'Sa Pha Ri',
-      edge: 'Ét',
-      opera: 'Ô Pê Ra',
-      brave: 'Bờ Rây',
-      explorer: 'Ích Pờ Lo Rơ',
-      internet: 'In Tơ Nét',
-      intranet: 'In Tra Nét',
-      ethernet: 'I Thơ Nét',
-      website: 'Guép Sai',
-      websites: 'Guép Sai',
-      web: 'Guép',
-      webpage: 'Guép Pây',
-      browser: 'Bờ Rao Dơ',
-      browsers: 'Bờ Rao Dơ',
-      email: 'I Mêu',
-      emails: 'I Mêu',
-      gmail: 'Gờ Mêu',
-      yahoo: 'Da Hu',
-      icloud: 'Ai Cờ Lao',
-      wifi: 'Oai Phai',
-      wireless: 'Oai Lít',
-      bluetooth: 'Bờ Lu Tút',
-      airdrop: 'E Đờ Róp',
-      hotspot: 'Hót Xờ Pót',
-      facebook: 'Phây Búc',
-      tiktok: 'Tích Tốc',
-      instagram: 'In Xờ Ta Gờ Ram',
-      messenger: 'Mét Xen Giơ',
-      whatsapp: 'Guốt Áp',
-      telegram: 'Tê Lê Gờ Ram',
-      viber: 'Vai Bơ',
-      zalo: 'Da Lô',
-      zoom: 'Dum',
-      teams: 'Tim',
-      skype: 'Xờ Cai',
-      discord: 'Đít Co',
-      twitter: 'Tuýt Tơ',
-      linkedin: 'Linh In',
-      pinterest: 'Pin Tơ Rét',
-      spotify: 'Xờ Pót Ti Phai',
-      netflix: 'Nét Phờ Lích',
-      shopee: 'Sóp Pi',
-      lazada: 'La Da Đa',
-      tiki: 'Ti Ki',
-      grab: 'Gờ Ráp',
-      openai: 'Ô Pân Ây Ai',
-      gemini: 'Gie Mi Nai',
-      copilot: 'Cô Pai Lợt',
-      claude: 'Cờ Lốt',
-      midjourney: 'Mít Giơ Ni',
-      dalle: 'Đan I',
-      sora: 'Xô Ra',
-      deepseek: 'Đíp Xíc',
-      meta: 'Mê Ta',
-      apple: 'Áp Pồ',
-      samsung: 'Sam Sung',
-      sony: 'Xô Ni',
-      intel: 'In Teo',
-      amd: 'Ây Em Đi',
-      nvidia: 'En Vi Đi A',
-      asus: 'ây Sút',
-      acer: 'Ây Sơ',
-      lenovo: 'Lê Nô Vô',
-      dell: 'Đeo',
-      hp: 'Hết Pi',
-      canon: 'Ca Nông',
-      epson: 'Ép Sơn',
-      siri: 'Xi Ri',
-      alexa: 'A Lếch Xa',
-      cortana: 'Co Ta Na',
-      bixby: 'Bích Bi',
-      chatbot: 'Chát Bót',
-      chatbots: 'Chát Bót',
-      chat: 'Chát',
-      bot: 'Bót',
-      prompt: 'Pờ Rom',
-      prompts: 'Pờ Rom',
-      deepfake: 'Đíp Phếch',
-      algorithm: 'An Gô Ri Đầm',
-      algorithms: 'An Gô Ri Đầm',
-      robot: 'Rô Bốt',
-      robots: 'Rô Bốt',
-      robotics: 'Rô Bốt Tích',
-      drone: 'Đờ Rôn',
-      sensor: 'Sen Sơ',
-      sensors: 'Sen Sơ',
-      motor: 'Mô Tơ',
-      autopilot: 'O Tô Pai Lợt',
-      iot: 'Ai Ô Ti',
-      smart: 'Smát',
-      smartphone: 'Smát Phôn',
-      smartphones: 'Smát Phôn',
-      smarthome: 'Smát Hôm',
-      smartwatch: 'Smát Guót',
-      smarttv: 'Smát Ti Vi',
-      laptop: 'Láp Tóp',
-      laptops: 'Láp Tóp',
-      desktop: 'Đét Tóp',
-      pc: 'Pi Xi',
-      macbook: 'Mác Búc',
-      imac: 'Ai Mác',
-      tablet: 'Táp Lét',
-      tablets: 'Táp Lét',
-      ipad: 'Ai Pát',
-      iphone: 'Ai Phôn',
-      ipod: 'Ai Pót',
-      android: 'An Đờ Roi',
-      ios: 'Ai Ô Ét',
-      linux: 'Li Núc',
-      ubuntu: 'U Bun Tu',
-      macos: 'Mác Ô Ét',
-      cpu: 'Xi Pi Iu',
-      gpu: 'Gi Pi Iu',
-      ram: 'Ram',
-      rom: 'Rom',
-      ssd: 'Ét Ét Đi',
-      hdd: 'Hết Đi Đi',
-      usb: 'Iu Ét Bi',
-      hdmi: 'Hết Đi Em Ai',
-      vga: 'Vi Gi Ây',
-      led: 'Lét',
-      lcd: 'Eo Xi Đi',
-      oled: 'Ô Lét',
-      lan: 'Lan',
-      wan: 'Oan',
-      wlan: 'Đắp Bồ Iu Lan',
-      modem: 'Mô Đem',
-      router: 'Rao Tơ',
-      switch: 'Suýt',
-      hub: 'Hắp',
-      server: 'Sơ Vơ',
-      servers: 'Sơ Vơ',
-      client: 'Cờ Lai Ân',
-      cloud: 'Cờ Lao',
-      database: 'Đây Ta Bây',
-      data: 'Đây Ta',
-      bigdata: 'Bích Đây Ta',
-      file: 'Phai',
-      files: 'Phai',
-      folder: 'Phôn Đơ',
-      folders: 'Phôn Đơ',
-      directory: 'Đai Rếch Tơ Ri',
-      drive: 'Đờ Rai',
-      disk: 'Đít',
-      icon: 'Ai Cơn',
-      icons: 'Ai Cơn',
-      shortcut: 'Sót Cắt',
-      taskbar: 'Tát Ba',
-      toolbar: 'Tun Ba',
-      menubar: 'Mê Nu Ba',
-      statusbar: 'Xờ Ta Tút Ba',
-      ribbon: 'Ríp Bơn',
-      menu: 'Mê Nu',
-      start: 'Xờ Tát',
-      stop: 'Xờ Tóp',
-      mouse: 'Mao',
-      mousepad: 'Mao Pát',
-      touchpad: 'Tắt Pát',
-      touchscreen: 'Tắt Xcờ Rin',
-      keyboard: 'Ki Bo',
-      keypad: 'Ki Pát',
-      key: 'Ki',
-      keys: 'Ki',
-      monitor: 'Mô Ni Tơ',
-      screen: 'Xcờ Rin',
-      display: 'Đít Pờ Lây',
-      printer: 'Pờ Rin Tơ',
-      scanner: 'Xcờ Ken Nơ',
-      speaker: 'Xờ Píc Cơ',
-      speakers: 'Xờ Píc Cơ',
-      headphone: 'Hét Phôn',
-      headphones: 'Hét Phôn',
-      headset: 'Hét Sét',
-      earphone: 'Ia Phôn',
-      airpods: 'E Pót',
-      microphone: 'Mai Crô Phôn',
-      mic: 'Míc',
-      webcam: 'Guép Cam',
-      camera: 'Ca Mê Ra',
-      projector: 'Pờ Rô Giếch Tơ',
-      cable: 'Cây Bồ',
-      adapter: 'Ơ Đáp Tơ',
-      charger: 'Cha Giơ',
-      battery: 'Bát Tơ Ri',
-      power: 'Pao Ơ',
-      button: 'Bắt Tần',
-      buttons: 'Bắt Tần',
-      click: 'Cờ Lích',
-      doubleclick: 'Đắp Bồ Cờ Lích',
-      rightclick: 'Rai Cờ Lích',
-      scroll: 'Xcờ Rôn',
-      drag: 'Đờ Rác',
-      drop: 'Đờ Róp',
-      enter: 'En Tơ',
-      shift: 'Síp',
-      ctrl: 'Cơn Trôn',
-      control: 'Cơn Trôn',
-      alt: 'An',
-      space: 'Xờ Pây',
-      spacebar: 'Xờ Pây Ba',
-      backspace: 'Bách Xờ Pây',
-      delete: 'Đi Lít',
-      del: 'Đeo',
-      insert: 'In Sớt',
-      esc: 'Ét Kếp',
-      escape: 'Ét Kếp',
-      tab: 'Táp',
-      capslock: 'Cáp Lốc',
-      numlock: 'Num Lốc',
-      home: 'Hôm',
-      end: 'En',
-      pageup: 'Pây Ắp',
-      pagedown: 'Pây Đao',
-      copy: 'Cóp Pi',
-      paste: 'Pết',
-      cut: 'Cắt',
-      undo: 'Ăn Đu',
-      redo: 'Ri Đu',
-      save: 'Sây',
-      open: 'Ô Pân',
-      close: 'Cờ Lâu',
-      new: 'Niu',
-      print: 'Pờ Rin',
-      find: 'Phai',
-      replace: 'Ri Pờ Lây',
-      search: 'Sớt',
-      select: 'Si Lếch',
-      edit: 'Ê Đít',
-      view: 'Viu',
-      review: 'Ri Viu',
-      help: 'Hép',
-      format: 'Pho Mát',
-      font: 'Phông',
-      size: 'Sai',
-      color: 'Cơ Lơ',
-      colors: 'Cơ Lơ',
-      bold: 'Bôn',
-      italic: 'I Ta Lích',
-      underline: 'Ăn Đơ Lai',
-      align: 'Ơ Lai',
-      left: 'Lép',
-      right: 'Rai',
-      center: 'Xen Tơ',
-      justify: 'Giớt Ti Phai',
-      slide: 'Xờ Lai',
-      slides: 'Xờ Lai',
-      slideshow: 'Xờ Lai Sâu',
-      animation: 'A Ni Mây Sần',
-      animations: 'A Ni Mây Sần',
-      transition: 'Trăn Di Sần',
-      transitions: 'Trăn Di Sần',
-      layout: 'Lây Ao',
-      design: 'Đì Giai',
-      template: 'Tem Pờ Lết',
-      templates: 'Tem Pờ Lết',
-      theme: 'Thim',
-      themes: 'Thim',
-      table: 'Tây Bồ',
-      tables: 'Tây Bồ',
-      chart: 'Chát',
-      charts: 'Chát',
-      graph: 'Gờ Ráp',
-      shape: 'Sếp',
-      shapes: 'Sếp',
-      image: 'I Mịt',
-      images: 'I Mịt',
-      picture: 'Pích Chơ',
-      pictures: 'Pích Chơ',
-      photo: 'Phô Tô',
-      photos: 'Phô Tô',
-      video: 'Vi Đi Ô',
-      videos: 'Vi Đi Ô',
-      audio: 'O Đi Ô',
-      music: 'Miu Dích',
-      sound: 'Sao',
-      sounds: 'Sao',
-      voice: 'Voi',
-      text: 'Tếch',
-      box: 'Bốc',
-      textbox: 'Tếch Bốc',
-      wordart: 'Guớt Át',
-      smartart: 'Smát Át',
-      clipart: 'Cờ Líp Át',
-      header: 'Hét Đơ',
-      footer: 'Phút Tơ',
-      page: 'Pây',
-      pages: 'Pây',
-      document: 'Đóc Ciu Mần',
-      documents: 'Đóc Ciu Mần',
-      presentation: 'Pờ Rê Den Tây Sần',
-      spreadsheet: 'Xờ Pờ Rét Sít',
-      workbook: 'Guớc Búc',
-      worksheet: 'Guớc Sít',
-      sheet: 'Sít',
-      sheets: 'Sít',
-      cell: 'Seo',
-      cells: 'Seo',
-      row: 'Râu',
-      rows: 'Râu',
-      column: 'Co Lăm',
-      columns: 'Co Lăm',
-      formula: 'Pho Miu La',
-      formulas: 'Pho Miu La',
-      function: 'Phăng Sần',
-      functions: 'Phăng Sần',
-      sum: 'Săm',
-      average: 'A Vơ Rịt',
-      max: 'Mắc',
-      min: 'Min',
-      count: 'Cao',
-      block: 'Bờ Lốc',
-      blocks: 'Bờ Lốc',
-      sprite: 'Xờ Pờ Rai',
-      sprites: 'Xờ Pờ Rai',
-      stage: 'Xờ Tây',
-      backdrop: 'Bách Đờ Róp',
-      backdrops: 'Bách Đờ Róp',
-      costume: 'Cót Tum',
-      costumes: 'Cót Tum',
-      script: 'Xcờ Ríp',
-      scripts: 'Xcờ Ríp',
-      code: 'Cốt',
-      coding: 'Cốt Đinh',
-      program: 'Pờ Rô Gờ Ram',
-      programming: 'Pờ Rô Gờ Ram Minh',
-      programmer: 'Pờ Rô Gờ Ram Mơ',
-      bug: 'Bắc',
-      bugs: 'Bắc',
-      debug: 'Đì Bắc',
-      debugging: 'Đì Bắc Ginh',
-      loop: 'Lúp',
-      loops: 'Lúp',
-      repeat: 'Ri Pít',
-      forever: 'Pho Ép Vơ',
-      wait: 'Guết',
-      if: 'Íp',
-      then: 'Đen',
-      else: 'Eo',
-      until: 'Ăn Tiu',
-      when: 'Guen',
-      clicked: 'Cờ Lích',
-      pressed: 'Pờ Rét',
-      flag: 'Phờ Lác',
-      green: 'Gờ Rin',
-      red: 'Rét',
-      blue: 'Bờ Lu',
-      yellow: 'Diêu Lâu',
-      orange: 'O Rìn',
-      purple: 'Pơ Pồ',
-      pink: 'Pinh',
-      black: 'Bờ Lách',
-      white: 'Oai',
-      move: 'Mu',
-      steps: 'Xờ Tép',
-      step: 'Xờ Tép',
-      turn: 'Tơn',
-      degrees: 'Đì Gờ Ri',
-      degree: 'Đì Gờ Ri',
-      point: 'Pôi',
-      direction: 'Đai Rếch Sần',
-      glide: 'Gờ Lai',
-      seconds: 'Xê Cần',
-      second: 'Xê Cần',
-      say: 'Xây',
-      think: 'Thinh',
-      show: 'Sâu',
-      hide: 'Hai',
-      next: 'Nếch',
-      effect: 'I Phếch',
-      volume: 'Vo Lum',
-      pitch: 'Pít',
-      event: 'I Ven',
-      events: 'I Ven',
-      motion: 'Mâu Sần',
-      looks: 'Lúc',
-      sensing: 'Sen Sinh',
-      touching: 'Tắt Chinh',
-      pointer: 'Pôi Tơ',
-      ask: 'Ác',
-      answer: 'An Sơ',
-      timer: 'Thai Mơ',
-      operator: 'Óp Pơ Rây Tơ',
-      operators: 'Óp Pơ Rây Tơ',
-      random: 'Ran Đầm',
-      join: 'Gioi',
-      letter: 'Lét Tơ',
-      length: 'Leng',
-      mod: 'Mót',
-      round: 'Rao',
-      variable: 'Ve Ri Ơ Bồ',
-      variables: 'Ve Ri Ơ Bồ',
-      list: 'Lít',
-      lists: 'Lít',
-      set: 'Sét',
-      change: 'Chên',
-      software: 'Sóp Goe',
-      hardware: 'Hát Goe',
-      firmware: 'Phơm Goe',
-      system: 'Sít Tầm',
-      operating: 'Óp Pơ Rây Tinh',
-      application: 'Áp Pờ Li Cây Sần',
-      applications: 'Áp Pờ Li Cây Sần',
-      app: 'Áp',
-      apps: 'Áp',
-      game: 'Ghêm',
-      games: 'Ghêm',
-      gaming: 'Ghêm Minh',
-      online: 'On Lai',
-      offline: 'Óp Lai',
-      download: 'Đao Lốt',
-      upload: 'Ắp Lốt',
-      link: 'Linh',
-      links: 'Linh',
-      hyperlink: 'Hai Pơ Linh',
-      url: 'Iu A Eo',
-      http: 'Hết Ti Ti Pi',
-      https: 'Hết Ti Ti Pi Ét',
-      www: 'Đắp Bồ Iu Đắp Bồ Iu Đắp Bồ Iu',
-      html: 'Hết Ti Em Eo',
-      css: 'Xi Ét Ét',
-      pdf: 'Pi Đi Ép',
-      doc: 'Đốc',
-      docx: 'Đốc Ích',
-      xls: 'Ích Eo Ét',
-      xlsx: 'Ích Eo Ét Ích',
-      ppt: 'Pi Pi Ti',
-      pptx: 'Pi Pi Ti Ích',
-      txt: 'Ti Ích Ti',
-      jpg: 'Gi Pi Gi',
-      jpeg: 'Gi Pếch',
-      png: 'Pi En Gi',
-      gif: 'Gíp',
-      svg: 'Ét Vi Gi',
-      mp3: 'Em Pi Ba',
-      mp4: 'Em Pi Bốn',
-      wav: 'Guây',
-      avi: 'Ây Vi Ai',
-      zip: 'Díp',
-      rar: 'Ra',
-      exe: 'I Ích I',
-      account: 'Ơ Cao',
-      accounts: 'Ơ Cao',
-      login: 'Lốc In',
-      logout: 'Lốc Ao',
-      signin: 'Sai In',
-      signup: 'Sai Ắp',
-      username: 'Iu Dơ Nêm',
-      user: 'Iu Dơ',
-      users: 'Iu Dơ',
-      password: 'Pát Guớt',
-      passwords: 'Pát Guớt',
-      pin: 'Pin',
-      otp: 'Ô Ti Pi',
-      profile: 'Pờ Rô Phai',
-      setting: 'Sét Tinh',
-      settings: 'Sét Tinh',
-      privacy: 'Pờ Rai Vơ Xi',
-      security: 'Si Kiu Ri Ti',
-      safety: 'Sếp Ti',
-      safe: 'Sếp',
-      unsafe: 'Ăn Sếp',
-      antivirus: 'An Ti Vai Rớt',
-      virus: 'Vi Rút',
-      malware: 'Man Goe',
-      trojan: 'Trô Gian',
-      spyware: 'Xờ Pai Goe',
-      hacker: 'Hách Cơ',
-      hack: 'Hách',
-      spam: 'Xờ Pam',
-      phishing: 'Phít Sinh',
-      scam: 'Xcờ Kem',
-      firewall: 'Phai Guôn',
-      backup: 'Bách Cắp',
-      restore: 'Ri Xờ To',
-      update: 'Ắp Đết',
-      upgrade: 'Ắp Gờ Rết',
-      install: 'In Xờ Tôn',
-      uninstall: 'Ăn In Xờ Tôn',
-      setup: 'Sét Tắp',
-      reset: 'Ri Sét',
-      restart: 'Ri Xờ Tát',
-      shutdown: 'Sắt Đao',
-      sleep: 'Xờ Líp',
-      lock: 'Lốc',
-      unlock: 'Ăn Lốc',
-      share: 'Se',
-      like: 'Lai',
-      comment: 'Còm Men',
-      post: 'Pốt',
-      feed: 'Phít',
-      story: 'Xờ To Ri',
-      reel: 'Riu',
-      reels: 'Riu',
-      livestream: 'Lai Xcờ Rim',
-      stream: 'Xcờ Rim',
-      podcast: 'Pót Cát',
-      blog: 'Bờ Lốc',
-      vlog: 'Vi Lốc',
-      digital: 'Đi Gi Tồ',
-      citizen: 'Xi Ti Dần',
-      copyright: 'Cóp Pi Rai',
-      license: 'Lai Sần',
-      creative: 'Cờ Ri Ấy Típ',
-      commons: 'Còm Mần',
-      netiquette: 'Nét Ti Kết',
-      cyberbullying: 'Sai Bơ Bu Li Inh',
-      computer: 'Cơm Piu Tơ',
-      science: 'Sai Ần',
-      technology: 'Tếch Nô Lơ Gi',
-      information: 'In Pho Mây Sần',
-      network: 'Nét Guớc',
-      wirelessnetwork: 'Oai Lít Nét Guớc',
-      hello: 'Hê Lô',
-      world: 'Guơ',
-      hi: 'Hai',
-      yes: 'Diét',
-      no: 'Nâu',
-      ok: 'Ô Kê',
-      okay: 'Ô Kê',
-      true: 'Tru',
-      false: 'Phôn',
-      input: 'In Pút',
-      output: 'Ao Pút',
-      process: 'Pờ Rô Xét',
-      storage: 'Xờ To Rịt',
-      memory: 'Mê Mô Ri',
-      brush: 'Bờ Rắt',
-      eraser: 'I Rây Dơ',
-      pencil: 'Pen Xồ',
-      fill: 'Phin',
-      line: 'Lai',
-      curve: 'Cơ',
-      oval: 'Ô Van',
-      circle: 'Xơ Cồ',
-      rectangle: 'Rếch Tang Gồ',
-      square: 'Xờ Que',
-      triangle: 'Trai En Gồ',
-      polygon: 'Pô Li Gon',
-      star: 'Xờ Ta',
-      heart: 'Hát',
-      arrow: 'A Râu',
-    };
-
-    // Quét tất cả các từ không dấu (ASCII words) và chuyển đổi:
-    // - Nếu có trong từ điển singleWordDictionary -> thay bằng phiên âm chuẩn
-    // - Nếu là từ tiếng Anh chưa có trong từ điển -> dùng bộ G2P transduceUnknownEnglishWord
-    text = text.replace(
-      /(?<![A-Za-zÀ-ỹ])([A-Za-z][A-Za-z0-9]*)(?![A-Za-zÀ-ỹ])/g,
-      (matchedWord) => {
-        const lower = matchedWord.toLowerCase();
-        if (singleWordDictionary[lower]) {
-          return singleWordDictionary[lower];
-        }
-        return this.transduceUnknownEnglishWord(matchedWord);
-      }
-    );
-
-    return text;
-  }
-
-  /**
-   * Chuẩn hóa văn bản tiếng Việt + tiếng Anh trước khi đọc để giọng đọc rõ ràng, mạch lạc, chính xác tuyệt đối
-   */
-  public normalizeVietnameseSpeechText(rawText: string): string {
+  private preprocessTextBeforeTokenization(rawText: string): string {
     if (!rawText) return '';
-    let processed = String(rawText)
+    return String(rawText)
+      .normalize('NFC')
       .replace(/(\p{Emoji_Presentation}|\p{Extended_Pictographic})/gu, ' ')
+      // Loại bỏ ký hiệu markdown nhấn mạnh như *không*, **quan trọng**, _từ_ để máy không đọc thành chữ "nhân" hay "sao"
+      .replace(/\*+([^*]+)\*+/g, '$1')
+      .replace(/_+([^_]+)_+/g, '$1')
       .replace(/[“”"']/g, ' ')
       .replace(/[()[\]{}]/g, ', ')
-      .replace(/(\d+)\s*[×x*]\s*(\d+)/gi, '$1 nhân $2')
-      .replace(/(\d+)\s*[:÷/]\s*(\d+)/g, '$1 chia $2')
+      // Chuyển dấu gạch chéo giữa các chữ (VD: lên/xuống, đúng/sai, treo/chưa) thành " hoặc " để đọc rõ ràng chuẩn tiếng Việt
+      .replace(/([A-Za-zÀ-ỹ]+)\s*\/\s*([A-Za-zÀ-ỹ]+)/g, '$1 hoặc $2')
+      .replace(/→|->|=>/g, ', ')
+      // Phím tắt máy tính -> Giữ nguyên tiếng Anh chuẩn để đọc bằng giọng en-US
+      .replace(/\b(ctrl|control)\s*\+\s*([a-zA-Z0-9]+)\b/gi, 'Control plus $2')
+      .replace(/\balt\s*\+\s*([a-zA-Z0-9]+)\b/gi, 'Alt plus $1')
+      .replace(/\bshift\s*\+\s*([a-zA-Z0-9]+)\b/gi, 'Shift plus $1')
+      // Tên miền web
+      .replace(/\.edu\.vn\b/gi, ' dot edu dot v n')
+      .replace(/\.gov\.vn\b/gi, ' dot gov dot v n')
+      .replace(/\.com\.vn\b/gi, ' dot com dot v n')
+      .replace(/\.com\b/gi, ' dot com')
+      .replace(/\.org\b/gi, ' dot org')
+      .replace(/\.net\b/gi, ' dot net')
+      // Phép toán trong câu tiếng Việt
+      .replace(/(\d+)\s*[×*]\s*(\d+)/g, '$1 nhân $2')
+      .replace(/(\d+)\s*÷\s*(\d+)/g, '$1 chia $2')
       .replace(/(\d+)\s*\+\s*(\d+)/g, '$1 cộng $2')
       .replace(/(\d+)\s*-\s*(\d+)/g, '$1 trừ $2')
       .replace(/=\s*\?/g, ' bằng bao nhiêu ')
       .replace(/=/g, ' bằng ')
       .replace(/%/g, ' phần trăm ')
+      // Từ viết tắt Tiếng Việt
       .replace(/\bSGK\b/gi, 'sách giáo khoa')
       .replace(/\bSBT\b/gi, 'sách bài tập')
       .replace(/\bVD\b/gi, 'ví dụ')
@@ -958,11 +443,185 @@ class SoundSynthesizer {
       .replace(/\bTHPT\b/gi, 'trung học phổ thông')
       .replace(/\bCNTT\b/gi, 'công nghệ thông tin')
       .replace(/\bTTNT\b/gi, 'trí tuệ nhân tạo')
-      .replace(/\bKNS\b/gi, 'kỹ năng số');
+      .replace(/\bKNS\b/gi, 'kỹ năng số')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
 
-    processed = this.applyEnglishPhoneticsForVietnameseTTS(processed);
+  /**
+   * Chia nhỏ một chunk dài (> 120 ký tự) theo dấu phẩy hoặc khoảng trắng để TTS luôn đọc trọn vẹn 100%, không bao giờ bị ngắt cụt
+   */
+  private splitLongChunkSafely(chunk: BilingualSpeechChunk, maxLen: number = 120): BilingualSpeechChunk[] {
+    const text = chunk.text.trim();
+    if (!text) return [];
+    if (text.length <= maxLen) return [chunk];
 
-    return processed.replace(/\s+/g, ' ').trim();
+    const clauses = text
+      .split(/(?<=[,:;–—])\s+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+
+    const result: BilingualSpeechChunk[] = [];
+    let current = '';
+
+    for (const clause of clauses) {
+      if (!current) {
+        current = clause;
+      } else if ((current + ' ' + clause).length <= maxLen) {
+        current += ' ' + clause;
+      } else {
+        result.push({ lang: chunk.lang, text: current });
+        current = clause;
+      }
+    }
+    if (current) {
+      result.push({ lang: chunk.lang, text: current });
+    }
+
+    const finalChunks: BilingualSpeechChunk[] = [];
+    for (const item of result) {
+      if (item.text.length <= maxLen) {
+        finalChunks.push(item);
+      } else {
+        const words = item.text.split(/\s+/);
+        let buf = '';
+        for (const w of words) {
+          if (!buf) buf = w;
+          else if ((buf + ' ' + w).length <= maxLen) buf += ' ' + w;
+          else {
+            finalChunks.push({ lang: item.lang, text: buf });
+            buf = w;
+          }
+        }
+        if (buf) finalChunks.push({ lang: item.lang, text: buf });
+      }
+    }
+    return finalChunks;
+  }
+
+  /**
+   * Tách văn bản thành các phân đoạn SONG NGỮ (Tiếng Việt 'vi' & Tiếng Anh 'en'):
+   * - Phần tiếng Việt được đọc bằng giọng Tiếng Việt chuẩn ('vi')
+   * - Phần tiếng Anh (từ đơn như ChatGPT, YouTube, Scroll wheel, Drag and drop, hoặc cả câu tiếng Anh) được đọc bằng giọng Tiếng Anh bản xứ ('en')!
+   */
+  public tokenizeBilingualSpeech(rawText: string): BilingualSpeechChunk[] {
+    const cleaned = this.preprocessTextBeforeTokenization(rawText);
+    if (!cleaned) return [];
+
+    // Chia theo các dấu ngắt câu lớn trước để nhịp đọc tự nhiên, lưu loát
+    const sentences = cleaned
+      .split(/(?<=[.!?;\n])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const allChunks: BilingualSpeechChunk[] = [];
+
+    for (const sentence of sentences) {
+      const words = sentence.split(/\s+/).filter(Boolean);
+      if (words.length === 0) continue;
+
+      // Bước 1: Phân loại từng từ ('vi' | 'en')
+      const wordLangs: Array<'vi' | 'en'> = words.map((w, idx) => {
+        const nfcW = w.normalize('NFC');
+        const stripped = nfcW.replace(/^[^A-Za-zÀ-ỹ0-9]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
+        if (!stripped) return 'vi';
+
+        // Nếu là nhãn đáp án A, B, C, D đi ngay sau từ "Đáp án" hoặc ở đầu câu ngắn -> giữ ở luồng tiếng Việt
+        if (/^[ABCD]$/i.test(stripped)) {
+          const prevWord =
+            idx > 0
+              ? words[idx - 1].normalize('NFC').toLowerCase().replace(/[^a-zà-ỹ]/gi, '')
+              : '';
+          if (prevWord === 'án' || prevWord === 'an' || prevWord === 'câu' || prevWord === 'cau') {
+            return 'vi';
+          }
+          const nextWord = idx + 1 < words.length ? words[idx + 1] : '';
+          if (nextWord && this.isEnglishWordToken(nextWord)) {
+            return 'en';
+          }
+          return 'vi';
+        }
+
+        if (this.hasVietnameseDiacritics(stripped)) {
+          return 'vi';
+        }
+
+        if (this.isEnglishWordToken(stripped)) {
+          return 'en';
+        }
+
+        return 'vi';
+      });
+
+      // Bước 2: Làm mượt ngữ cảnh cho các từ nối tiếng Anh (VD: "Drag and drop", "Click on", "Zoom in", "Recycle Bin")
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = 0; i < words.length; i++) {
+          const stripped = words[i]
+            .normalize('NFC')
+            .replace(/^[^A-Za-zÀ-ỹ0-9]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
+          const lower = stripped.toLowerCase();
+          if (!this.hasVietnameseDiacritics(stripped)) {
+            const prevIsEn = i > 0 && wordLangs[i - 1] === 'en';
+            const nextIsEn = i + 1 < words.length && wordLangs[i + 1] === 'en';
+
+            if (prevIsEn && nextIsEn) {
+              wordLangs[i] = 'en';
+            } else if ((prevIsEn || nextIsEn) && SoundSynthesizer.AMBIGUOUS_EN_CONNECTORS.has(lower)) {
+              wordLangs[i] = 'en';
+            } else if (prevIsEn && /^\d+$/.test(stripped)) {
+              wordLangs[i] = 'en';
+            }
+          }
+        }
+      }
+
+      // Bước 3: Gộp các từ liên tiếp cùng ngôn ngữ thành các chunk hoàn chỉnh
+      let currentLang: 'vi' | 'en' = wordLangs[0];
+      let currentWords: string[] = [words[0]];
+
+      for (let i = 1; i < words.length; i++) {
+        if (wordLangs[i] === currentLang) {
+          currentWords.push(words[i]);
+        } else {
+          const textJoined = currentWords.join(' ').trim();
+          if (textJoined) {
+            const formattedChunk: BilingualSpeechChunk = {
+              lang: currentLang,
+              text:
+                currentLang === 'en'
+                  ? this.formatEnglishChunkForNativePronunciation(textJoined)
+                  : textJoined,
+            };
+            allChunks.push(...this.splitLongChunkSafely(formattedChunk));
+          }
+          currentLang = wordLangs[i];
+          currentWords = [words[i]];
+        }
+      }
+
+      if (currentWords.length > 0) {
+        const textJoined = currentWords.join(' ').trim();
+        if (textJoined) {
+          const formattedChunk: BilingualSpeechChunk = {
+            lang: currentLang,
+            text:
+              currentLang === 'en'
+                ? this.formatEnglishChunkForNativePronunciation(textJoined)
+                : textJoined,
+          };
+          allChunks.push(...this.splitLongChunkSafely(formattedChunk));
+        }
+      }
+    }
+
+    return allChunks;
+  }
+
+  /**
+   * Chuẩn hóa văn bản hiển thị/đọc (giữ nguyên tương thích API cũ)
+   */
+  public normalizeVietnameseSpeechText(rawText: string): string {
+    return this.preprocessTextBeforeTokenization(rawText);
   }
 
   /**
@@ -991,8 +650,7 @@ class SoundSynthesizer {
 
     if (viVoices.length === 0) return null;
 
-    // Ưu tiên giọng Neural / Natural (HoaiMy, NamMinh, Google Tiếng Việt) vì âm lượng to và phát âm chuẩn nhất
-    const preferred =
+    return (
       viVoices.find(
         (v) =>
           v.name.toLowerCase().includes('hoaimy') &&
@@ -1002,9 +660,100 @@ class SoundSynthesizer {
       viVoices.find((v) => v.name.toLowerCase().includes('google')) ||
       viVoices.find((v) => v.name.toLowerCase().includes('hoaimy')) ||
       viVoices.find((v) => v.name.toLowerCase().includes('namminh')) ||
-      viVoices[0];
+      viVoices[0] ||
+      null
+    );
+  }
 
-    return preferred || null;
+  /**
+   * Chọn giọng đọc Tiếng Anh bản xứ (en-US / en-GB) chuẩn xác, rõ ràng nhất trên trình duyệt
+   */
+  private getBestEnglishVoice(): SpeechSynthesisVoice | null {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+    const voices =
+      this.cachedVoices.length > 0
+        ? this.cachedVoices
+        : window.speechSynthesis.getVoices();
+    if (!voices || voices.length === 0) return null;
+
+    this.cachedVoices = voices;
+
+    const enVoices = voices.filter(
+      (v) =>
+        v.lang.toLowerCase().startsWith('en-us') ||
+        v.lang.toLowerCase().startsWith('en-gb') ||
+        v.lang.toLowerCase().startsWith('en')
+    );
+
+    if (enVoices.length === 0) return null;
+
+    return (
+      enVoices.find(
+        (v) =>
+          v.lang.toLowerCase().startsWith('en-us') &&
+          (v.name.toLowerCase().includes('natural') ||
+            v.name.toLowerCase().includes('aria') ||
+            v.name.toLowerCase().includes('jenny') ||
+            v.name.toLowerCase().includes('guy'))
+      ) ||
+      enVoices.find(
+        (v) =>
+          v.lang.toLowerCase().startsWith('en-us') &&
+          v.name.toLowerCase().includes('google')
+      ) ||
+      enVoices.find((v) => v.name.toLowerCase().includes('samantha')) ||
+      enVoices.find((v) => v.lang.toLowerCase().startsWith('en-us')) ||
+      enVoices[0] ||
+      null
+    );
+  }
+
+  /**
+   * Tải và giải mã AudioBuffer từ dịch vụ TTS Song Ngữ (/api/tts) để phát qua bộ khuếch đại GainNode 3.2x + Vocal EQ
+   */
+  private async fetchChunkAudioBuffer(
+    chunk: BilingualSpeechChunk,
+    ctx: AudioContext
+  ): Promise<AudioBuffer | null> {
+    const cleanText = chunk.text.normalize('NFC').trim();
+    if (!cleanText) return null;
+
+    const cacheKey = `${chunk.lang}__${cleanText}`;
+    const existing = this.ttsBufferCache.get(cacheKey);
+    if (existing) return existing;
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+      const response = await fetch(
+        `/api/tts?lang=${encodeURIComponent(chunk.lang)}&text=${encodeURIComponent(cleanText)}`,
+        { signal: controller.signal }
+      );
+      clearTimeout(timeoutId);
+
+      if (!response.ok) return null;
+      const arrayBuf = await response.arrayBuffer();
+      if (!arrayBuf || arrayBuf.byteLength < 256) return null;
+
+      const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+      if (this.ttsBufferCache.size > 300) {
+        const firstKey = this.ttsBufferCache.keys().next().value;
+        if (firstKey) this.ttsBufferCache.delete(firstKey);
+      }
+      this.ttsBufferCache.set(cacheKey, decoded);
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Quy đổi tốc độ đọc của người dùng sang tốc độ phát AudioBuffer tự nhiên, rõ chữ
+   */
+  private getEffectivePlaybackRate(targetRate: number, lang: 'vi' | 'en'): number {
+    // Với AudioBuffer của Google TTS, tốc độ gốc (1.0) tương đương khoảng 0.78 trên thang của ứng dụng
+    const normalized = Math.max(0.76, Math.min(1.12, targetRate / 0.75));
+    return lang === 'en' ? Math.max(0.8, normalized * 0.96) : normalized;
   }
 
   /**
@@ -1020,7 +769,7 @@ class SoundSynthesizer {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(587.33, now); // D5
       osc.frequency.exponentialRampToValueAtTime(880, now + 0.09); // A5
-      gain.gain.setValueAtTime(0.28, now);
+      gain.gain.setValueAtTime(0.32, now);
       gain.gain.exponentialRampToValueAtTime(0.005, now + 0.14);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -1038,6 +787,23 @@ class SoundSynthesizer {
       clearTimeout(this.speechQueueTimer);
       this.speechQueueTimer = null;
     }
+    if (this.activeSpeechSource) {
+      try {
+        this.activeSpeechSource.onended = null;
+        this.activeSpeechSource.stop();
+        this.activeSpeechSource.disconnect();
+      } catch {}
+      this.activeSpeechSource = null;
+    }
+    if (this.activeHtmlAudio) {
+      try {
+        this.activeHtmlAudio.onended = null;
+        this.activeHtmlAudio.onerror = null;
+        this.activeHtmlAudio.pause();
+        this.activeHtmlAudio.src = '';
+      } catch {}
+      this.activeHtmlAudio = null;
+    }
     try {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -1046,25 +812,117 @@ class SoundSynthesizer {
   }
 
   /**
-   * Chia đoạn văn bản thành các mệnh đề ngắn gọn để trình duyệt đọc TO (volume = 1.0),
-   * CHẬM RÃI (rate = 0.72), RÕ RÀNG từng chữ và có nhịp nghỉ tự nhiên giữa các câu/đáp án
+   * Dự phòng cấp 1: Phát trực tiếp qua HTML5 Audio Element nếu decodeAudioData bị hạn chế trên trình duyệt di động
    */
-  private splitIntoClearSpeechSegments(text: string): string[] {
-    const rawParts = text
-      .split(/(?<=[.!?;\n])\s+/)
-      .map((part) => this.normalizeVietnameseSpeechText(part))
-      .filter(Boolean);
+  private playChunkWithHtmlAudioElement(
+    chunk: BilingualSpeechChunk,
+    targetRate: number,
+    sessionId: number,
+    onFirstStart: () => void,
+    onDone: () => void,
+    onFallbackToSynthesis: () => void
+  ): void {
+    try {
+      const cleanText = chunk.text.normalize('NFC').trim();
+      const url = `/api/tts?lang=${encodeURIComponent(chunk.lang)}&text=${encodeURIComponent(cleanText)}`;
+      const audio = new Audio(url);
+      audio.volume = 1.0;
+      audio.playbackRate = this.getEffectivePlaybackRate(targetRate, chunk.lang);
+      this.activeHtmlAudio = audio;
 
-    if (rawParts.length === 0) {
-      const single = this.normalizeVietnameseSpeechText(text);
-      return single ? [single] : [];
+      audio.onplay = () => {
+        if (sessionId === this.currentSpeechSessionId) {
+          onFirstStart();
+        }
+      };
+      audio.onended = () => {
+        if (this.activeHtmlAudio === audio) {
+          this.activeHtmlAudio = null;
+        }
+        if (sessionId === this.currentSpeechSessionId) {
+          onDone();
+        }
+      };
+      audio.onerror = () => {
+        if (this.activeHtmlAudio === audio) {
+          this.activeHtmlAudio = null;
+        }
+        if (sessionId === this.currentSpeechSessionId) {
+          onFallbackToSynthesis();
+        }
+      };
+
+      audio.play().catch(() => {
+        if (this.activeHtmlAudio === audio) {
+          this.activeHtmlAudio = null;
+        }
+        if (sessionId === this.currentSpeechSessionId) {
+          onFallbackToSynthesis();
+        }
+      });
+    } catch {
+      onFallbackToSynthesis();
     }
-    return rawParts;
   }
 
   /**
-   * Đọc tuần tự danh sách các mệnh đề với âm lượng TO TỐI ĐA (volume = 1.0)
-   * và tốc độ CHẬM RÕ RÀNG (rate = this.speechRate = 0.72), có khoảng nghỉ giữa từng mệnh đề
+   * Dự phòng cấp 2: Đọc 1 phân đoạn bằng Web Speech API bản địa (khi hoàn toàn ngoại tuyến)
+   * Đảm bảo: Tiếng Anh dùng giọng en-US, Tiếng Việt dùng giọng vi-VN!
+   */
+  private speakChunkWithBrowserSynthesis(
+    chunk: BilingualSpeechChunk,
+    targetRate: number,
+    sessionId: number,
+    onFirstStart: () => void,
+    onDone: () => void
+  ): void {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      onDone();
+      return;
+    }
+
+    try {
+      const utterance = new SpeechSynthesisUtterance(chunk.text.normalize('NFC'));
+      if (chunk.lang === 'en') {
+        utterance.lang = 'en-US';
+        const enVoice = this.getBestEnglishVoice();
+        if (enVoice) utterance.voice = enVoice;
+        utterance.rate = Math.max(0.68, Math.min(0.95, targetRate * 1.05));
+        utterance.pitch = 1.0;
+      } else {
+        utterance.lang = 'vi-VN';
+        const viVoice = this.getBestVietnameseVoice();
+        if (viVoice) utterance.voice = viVoice;
+        utterance.rate = targetRate;
+        utterance.pitch = 1.02;
+      }
+      utterance.volume = 1.0; // Âm lượng tối đa 100%
+
+      utterance.onstart = () => {
+        if (sessionId === this.currentSpeechSessionId) {
+          onFirstStart();
+        }
+      };
+      utterance.onend = () => {
+        if (sessionId === this.currentSpeechSessionId) {
+          onDone();
+        }
+      };
+      utterance.onerror = () => {
+        if (sessionId === this.currentSpeechSessionId) {
+          onDone();
+        }
+      };
+
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      onDone();
+    }
+  }
+
+  /**
+   * Đọc tuần tự danh sách các mệnh đề với âm lượng TO RÕ RÀNG (khuếch đại 320% qua Web Audio GainNode + Vocal Presence EQ)
+   * và phát âm chuẩn xác tuyệt đối cả Tiếng Việt (vi-VN) lẫn Tiếng Anh bản xứ (en-US).
    */
   private speakSegmentsSequentially(
     segments: string[],
@@ -1080,16 +938,26 @@ class SoundSynthesizer {
       options?.onEnd?.();
       return;
     }
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    if (typeof window === 'undefined') {
       options?.onEnd?.();
       return;
     }
 
-    const validSegments = segments
-      .map((s) => this.normalizeVietnameseSpeechText(s))
-      .filter(Boolean);
+    this.unlockAudio();
 
-    if (validSegments.length === 0) {
+    // Chuyển từng mệnh đề thành chuỗi các chunk song ngữ (vi / en) kèm thông tin có phải cuối mệnh đề không
+    const queue: Array<{ chunk: BilingualSpeechChunk; isEndOfSegment: boolean }> = [];
+    for (const seg of segments) {
+      const chunks = this.tokenizeBilingualSpeech(seg);
+      chunks.forEach((ch, idx) => {
+        queue.push({
+          chunk: ch,
+          isEndOfSegment: idx === chunks.length - 1,
+        });
+      });
+    }
+
+    if (queue.length === 0) {
       options?.onEnd?.();
       return;
     }
@@ -1099,74 +967,115 @@ class SoundSynthesizer {
     }
 
     const sessionId = ++this.currentSpeechSessionId;
-    const pauseMs = options?.pauseMsBetweenSegments ?? 360;
+    const pauseBetweenSegments = options?.pauseMsBetweenSegments ?? 300;
+    const pauseBetweenInlineLangSwitch = 35; // Chuyển ngữ mượt mà trong cùng 1 câu
     const targetRate = options?.rateOverride ?? this.speechRate;
-    const bestVoice = this.getBestVietnameseVoice();
+    const ctx = this.getContext();
+
+    // Tải trước (prefetch) song song toàn bộ các chunk âm thanh để đọc lưu loát, không bị ngắt quãng giữa câu!
+    const prefetchedPromises: Array<Promise<AudioBuffer | null>> = queue.map((item) =>
+      ctx ? this.fetchChunkAudioBuffer(item.chunk, ctx) : Promise.resolve(null)
+    );
 
     let currentIndex = 0;
     let hasTriggeredStart = false;
 
-    const speakNext = () => {
+    const triggerStartOnce = () => {
+      if (!hasTriggeredStart && sessionId === this.currentSpeechSessionId) {
+        hasTriggeredStart = true;
+        options?.onStart?.();
+      }
+    };
+
+    const speakNext = async () => {
       if (sessionId !== this.currentSpeechSessionId || this.isMuted) {
         options?.onEnd?.();
         return;
       }
 
-      if (currentIndex >= validSegments.length) {
+      if (currentIndex >= queue.length) {
         options?.onEnd?.();
         return;
       }
 
-      const segmentText = validSegments[currentIndex];
+      const item = queue[currentIndex];
+      const bufferPromise = prefetchedPromises[currentIndex];
       currentIndex++;
 
-      try {
-        const utterance = new SpeechSynthesisUtterance(segmentText);
-        utterance.lang = 'vi-VN';
-        utterance.volume = 1.0; // Âm lượng TO TỐI ĐA (100%)
-        utterance.rate = targetRate; // Tốc độ CHẬM RÃI, RÕ RÀNG (0.72)
-        utterance.pitch = 1.04; // Độ cao giọng sáng, rõ chữ trên loa lớp học
+      const nextPauseMs = item.isEndOfSegment
+        ? pauseBetweenSegments
+        : pauseBetweenInlineLangSwitch;
 
-        if (bestVoice) {
-          utterance.voice = bestVoice;
+      const scheduleNext = () => {
+        if (sessionId !== this.currentSpeechSessionId) return;
+        if (currentIndex < queue.length) {
+          this.speechQueueTimer = window.setTimeout(speakNext, nextPauseMs);
+        } else {
+          options?.onEnd?.();
         }
+      };
 
-        utterance.onstart = () => {
-          if (!hasTriggeredStart && sessionId === this.currentSpeechSessionId) {
-            hasTriggeredStart = true;
-            options?.onStart?.();
-          }
-        };
-
-        utterance.onend = () => {
-          if (sessionId !== this.currentSpeechSessionId) return;
-          if (currentIndex < validSegments.length) {
-            this.speechQueueTimer = window.setTimeout(speakNext, pauseMs);
-          } else {
-            options?.onEnd?.();
-          }
-        };
-
-        utterance.onerror = () => {
-          if (sessionId !== this.currentSpeechSessionId) return;
-          if (currentIndex < validSegments.length) {
-            this.speechQueueTimer = window.setTimeout(speakNext, 150);
-          } else {
-            options?.onEnd?.();
-          }
-        };
-
-        window.speechSynthesis.speak(utterance);
-      } catch {
+      const audioBuffer = await bufferPromise;
+      if (sessionId !== this.currentSpeechSessionId || this.isMuted) {
         options?.onEnd?.();
+        return;
       }
+
+      // Ưu tiên số 1: Phát AudioBuffer chất lượng cao qua bộ khuếch đại GainNode 3.2x + Vocal Presence EQ + Compressor
+      if (audioBuffer && ctx) {
+        try {
+          if (ctx.state === 'suspended') {
+            await ctx.resume().catch(() => {});
+          }
+          const source = ctx.createBufferSource();
+          source.buffer = audioBuffer;
+          source.playbackRate.value = this.getEffectivePlaybackRate(
+            targetRate,
+            item.chunk.lang
+          );
+          source.connect(this.getSpeechOutputNode(ctx));
+          this.activeSpeechSource = source;
+
+          triggerStartOnce();
+
+          source.onended = () => {
+            if (this.activeSpeechSource === source) {
+              this.activeSpeechSource = null;
+            }
+            scheduleNext();
+          };
+
+          source.start(0);
+          return;
+        } catch {
+          this.activeSpeechSource = null;
+        }
+      }
+
+      // Ưu tiên số 2: Phát trực tiếp qua HTML5 Audio từ /api/tts, và nếu lỗi mới chuyển sang Browser SpeechSynthesis
+      this.playChunkWithHtmlAudioElement(
+        item.chunk,
+        targetRate,
+        sessionId,
+        triggerStartOnce,
+        scheduleNext,
+        () => {
+          this.speakChunkWithBrowserSynthesis(
+            item.chunk,
+            targetRate,
+            sessionId,
+            triggerStartOnce,
+            scheduleNext
+          );
+        }
+      );
     };
 
     speakNext();
   }
 
   /**
-   * Đọc to, chậm rãi, rõ ràng một đoạn văn bản tiếng Việt + tiếng Anh
+   * Đọc to, chậm rãi, rõ ràng và lưu loát một đoạn văn bản tiếng Việt + tiếng Anh
    */
   public speakVietnameseText(
     text: string,
@@ -1177,12 +1086,19 @@ class SoundSynthesizer {
       rateOverride?: number;
     }
   ): void {
-    const segments = this.splitIntoClearSpeechSegments(text);
+    const normalizedText = String(text || '').normalize('NFC');
+    const rawParts = normalizedText
+      .split(/(?<=[.!?;\n])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const segments = rawParts.length > 0 ? rawParts : [normalizedText.trim()].filter(Boolean);
+
     this.speakSegmentsSequentially(segments, {
       onStart: options?.onStart,
       onEnd: options?.onEnd,
       interrupt: options?.interrupt,
-      pauseMsBetweenSegments: 340,
+      pauseMsBetweenSegments: 290,
       rateOverride: options?.rateOverride,
     });
   }
@@ -1192,20 +1108,20 @@ class SoundSynthesizer {
    * "Mời bạn + Họ và tên của học sinh đó" (Đọc TO, CHẬM, RÕ RÀNG)
    */
   public speakInviteStudent(studentName: string): void {
-    const cleanName = (studentName || '').trim();
+    const cleanName = String(studentName || '').normalize('NFC').trim();
     if (!cleanName) return;
     this.playSpeechAttentionBell();
     this.speakSegmentsSequentially([`Mời bạn ${cleanName}.`], {
       interrupt: true,
-      pauseMsBetweenSegments: 300,
+      pauseMsBetweenSegments: 260,
       rateOverride: 0.72,
     });
   }
 
   /**
-   * Đọc trọn vẹn Câu hỏi và 4 Đáp án A, B, C, D với âm lượng TO, tốc độ CHẬM RÃI, LƯU LOÁT,
-   * tách từng phần (Câu hỏi -> nghỉ -> Đáp án A -> nghỉ -> Đáp án B -> nghỉ -> Đáp án C -> nghỉ -> Đáp án D)
-   * để giọng đọc luôn giữ âm lượng lớn nhất và rõ ràng từng từ cả tiếng Việt lẫn tiếng Anh!
+   * Đọc trọn vẹn Câu hỏi và 4 Đáp án A, B, C, D với âm lượng TO RÕ RÀNG, LƯU LOÁT,
+   * phát âm chuẩn xác cả Tiếng Việt (vi-VN) lẫn Tiếng Anh bản xứ (en-US).
+   * Tự động loại bỏ tiền tố A., B., C., D. bị thừa trong nội dung đáp án để không bao giờ đọc lặp "Đáp án A: A. ...".
    */
   public speakQuestionAndOptions(
     questionNumber: number | undefined,
@@ -1219,19 +1135,204 @@ class SoundSynthesizer {
     this.playSpeechAttentionBell();
 
     const prefix = questionNumber ? `Câu hỏi số ${questionNumber}.` : 'Câu hỏi.';
+    const cleanQ = String(questionText || '')
+      .normalize('NFC')
+      .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)-]?\s*/i, '')
+      .trim();
     const labels = ['A', 'B', 'C', 'D'];
     const optionSegments = (optionsList || [])
       .slice(0, 4)
-      .map((opt, idx) => `Đáp án ${labels[idx]}: ${opt}.`);
+      .map((opt, idx) => {
+        const strippedOpt = this.stripOptionLabelPrefix(opt);
+        return `Đáp án ${labels[idx]}: ${strippedOpt}.`;
+      });
 
-    const segments = [prefix, `${questionText}.`, ...optionSegments];
+    const segments = [prefix, `${cleanQ}.`, ...optionSegments];
 
     this.speakSegmentsSequentially(segments, {
       interrupt: true,
-      pauseMsBetweenSegments: 420,
+      pauseMsBetweenSegments: 340,
       onStart: callbacks?.onStart,
       onEnd: callbacks?.onEnd,
     });
+  }
+
+  /**
+   * HIỆU ỨNG ÂM THANH CHÚ VỊT BƠI DƯỚI NƯỚC NGOÀI ĐỜI THỰC (REALISTIC DUCK WATER SWIMMING SOUND)
+   * Kết hợp 3 tầng âm thanh vật lý chân thực:
+   * 1. Dòng nước mặt hồ gợn sóng liên tục (Pink/Brown Water Flow Noise qua bộ lọc Bandpass/Lowpass điều biến LFO).
+   * 2. Tiếng chân vịt có màng đạp nước bì bõm, rẽ nước nhịp nhàng (Webbed-foot water paddling swishes).
+   * 3. Tiếng bong bóng nước & giọt nước bắn (Minnaert acoustic water droplets & bubbles - tần số sine vuốt cong lên).
+   */
+  public startDuckSwimmingSound(): void {
+    this.stopDuckSwimmingSound();
+    if (this.isMuted) return;
+
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    this.isDuckSwimmingPlaying = true;
+
+    try {
+      const now = ctx.currentTime;
+      const masterGain = ctx.createGain();
+      masterGain.gain.setValueAtTime(0.01, now);
+      masterGain.gain.linearRampToValueAtTime(0.65, now + 0.25);
+      masterGain.connect(ctx.destination);
+      this.duckSwimMasterGain = masterGain;
+
+      // Tầng 1: Âm nền dòng nước mặt hồ rì rào liên tục (Continuous Flowing Water Bed)
+      const bufferSize = ctx.sampleRate * 3;
+      const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const output = noiseBuffer.getChannelData(0);
+      let b0 = 0,
+        b1 = 0,
+        b2 = 0,
+        b3 = 0,
+        b4 = 0,
+        b5 = 0,
+        b6 = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        output[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.04;
+        b6 = white * 0.115926;
+      }
+
+      const ambientNoise = ctx.createBufferSource();
+      ambientNoise.buffer = noiseBuffer;
+      ambientNoise.loop = true;
+
+      const waterFilter = ctx.createBiquadFilter();
+      waterFilter.type = 'bandpass';
+      waterFilter.frequency.setValueAtTime(420, now);
+      waterFilter.Q.setValueAtTime(1.4, now);
+
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = 'lowpass';
+      lowpass.frequency.setValueAtTime(880, now);
+
+      // LFO tạo hiệu ứng sóng nước nhấp nhô tự nhiên
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(1.6, now);
+      lfoGain.gain.setValueAtTime(180, now);
+      lfo.connect(lfoGain);
+      lfoGain.connect(waterFilter.frequency);
+
+      const ambientGain = ctx.createGain();
+      ambientGain.gain.setValueAtTime(0.32, now);
+
+      ambientNoise.connect(waterFilter);
+      waterFilter.connect(lowpass);
+      lowpass.connect(ambientGain);
+      ambientGain.connect(masterGain);
+
+      ambientNoise.start(now);
+      lfo.start(now);
+      this.duckSwimAmbientNodes.push(ambientNoise, lfo, waterFilter, lowpass, ambientGain);
+
+      // Tầng 2 & 3: Tiếng chân vịt đạp nước bì bõm + Tiếng giọt nước / bong bóng nước ngoài đời thực
+      const triggerSwimStrokeAndBubbles = () => {
+        if (!this.isDuckSwimmingPlaying || this.isMuted || !this.duckSwimMasterGain) return;
+        const audioCtx = this.getContext();
+        if (!audioCtx) return;
+
+        try {
+          const t = audioCtx.currentTime;
+
+          // A. Tiếng chân vịt đạp nước / rẽ nước ("bì bõm / lướt nước")
+          const splashDur = 0.14 + Math.random() * 0.08;
+          const splashFrames = Math.floor(audioCtx.sampleRate * splashDur);
+          const splashBuf = audioCtx.createBuffer(1, splashFrames, audioCtx.sampleRate);
+          const splashData = splashBuf.getChannelData(0);
+          for (let i = 0; i < splashFrames; i++) {
+            const env = Math.sin((i / splashFrames) * Math.PI);
+            splashData[i] = (Math.random() * 2 - 1) * env;
+          }
+
+          const splashSrc = audioCtx.createBufferSource();
+          splashSrc.buffer = splashBuf;
+
+          const bp = audioCtx.createBiquadFilter();
+          bp.type = 'bandpass';
+          const startFreq = 260 + Math.random() * 140;
+          const peakFreq = 680 + Math.random() * 320;
+          bp.frequency.setValueAtTime(startFreq, t);
+          bp.frequency.exponentialRampToValueAtTime(peakFreq, t + splashDur * 0.55);
+          bp.frequency.exponentialRampToValueAtTime(240, t + splashDur);
+          bp.Q.setValueAtTime(2.2, t);
+
+          const splashGain = audioCtx.createGain();
+          splashGain.gain.setValueAtTime(0.01, t);
+          splashGain.gain.linearRampToValueAtTime(0.28 + Math.random() * 0.12, t + splashDur * 0.3);
+          splashGain.gain.exponentialRampToValueAtTime(0.005, t + splashDur);
+
+          splashSrc.connect(bp);
+          bp.connect(splashGain);
+          splashGain.connect(this.duckSwimMasterGain);
+          splashSrc.start(t);
+          splashSrc.stop(t + splashDur + 0.01);
+
+          // B. Tiếng giọt nước & bong bóng nước ("bõm / plop" - đặc trưng vật lý của nước thật)
+          const bubbleCount = 1 + Math.floor(Math.random() * 3);
+          for (let b = 0; b < bubbleCount; b++) {
+            const bt = t + b * (0.045 + Math.random() * 0.04);
+            const bDur = 0.045 + Math.random() * 0.025;
+            const bubbleOsc = audioCtx.createOscillator();
+            const bubbleGain = audioCtx.createGain();
+
+            bubbleOsc.type = 'sine';
+            const baseBubbleFreq = 280 + Math.random() * 260;
+            const endBubbleFreq = baseBubbleFreq * (2.1 + Math.random() * 0.7);
+            bubbleOsc.frequency.setValueAtTime(baseBubbleFreq, bt);
+            bubbleOsc.frequency.exponentialRampToValueAtTime(endBubbleFreq, bt + bDur);
+
+            bubbleGain.gain.setValueAtTime(0.005, bt);
+            bubbleGain.gain.linearRampToValueAtTime(0.14 + Math.random() * 0.08, bt + bDur * 0.25);
+            bubbleGain.gain.exponentialRampToValueAtTime(0.001, bt + bDur);
+
+            bubbleOsc.connect(bubbleGain);
+            bubbleGain.connect(this.duckSwimMasterGain);
+            bubbleOsc.start(bt);
+            bubbleOsc.stop(bt + bDur + 0.01);
+          }
+        } catch {}
+      };
+
+      triggerSwimStrokeAndBubbles();
+      this.duckSwimInterval = window.setInterval(triggerSwimStrokeAndBubbles, 175);
+    } catch {}
+  }
+
+  /**
+   * Dừng hiệu ứng âm thanh vịt bơi dưới nước khi kết thúc cuộc đua hoặc đặt lại
+   */
+  public stopDuckSwimmingSound(): void {
+    this.isDuckSwimmingPlaying = false;
+    if (this.duckSwimInterval !== null) {
+      clearInterval(this.duckSwimInterval);
+      this.duckSwimInterval = null;
+    }
+    this.duckSwimAmbientNodes.forEach((node) => {
+      try {
+        (node as AudioScheduledSourceNode).stop?.();
+        node.disconnect();
+      } catch {}
+    });
+    this.duckSwimAmbientNodes = [];
+    if (this.duckSwimMasterGain) {
+      try {
+        this.duckSwimMasterGain.disconnect();
+      } catch {}
+      this.duckSwimMasterGain = null;
+    }
   }
 
   // Tiếng động cơ / xuất phát hào hứng
@@ -1311,85 +1412,96 @@ class SoundSynthesizer {
     } catch (e) {}
   }
 
-  // Tiếng trả lời sai
+  // Tiếng trả lời sai (Âm trầm khích lệ nhẹ nhàng)
   public playWrong(): void {
     const ctx = this.getContext();
     if (!ctx) return;
     try {
-      const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
+      const notes = [300, 250, 200];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = ctx.currentTime + idx * 0.12;
 
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(140, now);
-      osc.frequency.linearRampToValueAtTime(90, now + 0.3);
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, start);
 
-      gain.gain.setValueAtTime(0.28, now);
-      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.35);
+        gain.gain.setValueAtTime(0.18, start);
+        gain.gain.exponentialRampToValueAtTime(0.008, start + 0.22);
 
-      osc.connect(gain);
-      gain.connect(ctx.destination);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
 
-      osc.start(now);
-      osc.stop(now + 0.35);
+        osc.start(start);
+        osc.stop(start + 0.24);
+      });
     } catch (e) {}
   }
 
-  // Hiệu ứng COMBO TĂNG TỐC
+  // Tiếng kích hoạt Nitro Bứt Tốc (Combo 3x!)
   public playNitro(): void {
     const ctx = this.getContext();
     if (!ctx) return;
     try {
       const now = ctx.currentTime;
-
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(300, now);
-      osc.frequency.exponentialRampToValueAtTime(1200, now + 0.6);
 
-      gain.gain.setValueAtTime(0.25, now);
-      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.8);
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.exponentialRampToValueAtTime(1200, now + 0.35);
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.6);
+
+      gain.gain.setValueAtTime(0.3, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.65);
 
       osc.connect(gain);
       gain.connect(ctx.destination);
 
       osc.start(now);
-      osc.stop(now + 0.8);
-
-      const bufferSize = ctx.sampleRate * 0.6;
-      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufferSize; i++) {
-        data[i] = Math.random() * 2 - 1;
-      }
-
-      const noise = ctx.createBufferSource();
-      noise.buffer = buffer;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(800, now);
-      filter.frequency.exponentialRampToValueAtTime(3000, now + 0.5);
-
-      const noiseGain = ctx.createGain();
-      noiseGain.gain.setValueAtTime(0.22, now);
-      noiseGain.gain.exponentialRampToValueAtTime(0.01, now + 0.6);
-
-      noise.connect(filter);
-      filter.connect(noiseGain);
-      noiseGain.connect(ctx.destination);
-
-      noise.start(now);
-      noise.stop(now + 0.6);
+      osc.stop(now + 0.65);
     } catch (e) {}
   }
 
-  // Kèn chiến thắng (Victory Fanfare) + Khởi động nhạc nền sôi động
+  // Tiếng kèn Chiến thắng cuộc đua + Khởi chạy nhạc nền ăn mừng
   public playVictory(): void {
-    this.startCelebrationMusic();
+    const ctx = this.getContext();
+    if (!ctx) return;
+    try {
+      const melody = [
+        { freq: 523.25, delay: 0, dur: 0.15 },
+        { freq: 523.25, delay: 0.16, dur: 0.15 },
+        { freq: 523.25, delay: 0.32, dur: 0.15 },
+        { freq: 659.25, delay: 0.5, dur: 0.4 },
+        { freq: 587.33, delay: 0.92, dur: 0.25 },
+        { freq: 659.25, delay: 1.2, dur: 0.25 },
+        { freq: 783.99, delay: 1.5, dur: 0.6 },
+        { freq: 1046.5, delay: 2.15, dur: 0.8 },
+      ];
+
+      melody.forEach((n) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const start = ctx.currentTime + n.delay;
+
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(n.freq, start);
+
+        gain.gain.setValueAtTime(0.28, start);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + n.dur);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+
+        osc.start(start);
+        osc.stop(start + n.dur + 0.02);
+      });
+
+      this.startCelebrationMusic();
+    } catch (e) {}
   }
 
-  // Nhạc nền chiến thắng sôi động (Upbeat Celebration Fanfare & Dance Loop)
+  // Nhạc nền ăn mừng chiến thắng sôi động (Upbeat Victory Fanfare Loop)
   public startCelebrationMusic(): void {
     this.stopCelebrationMusic();
     if (this.isMuted) return;
@@ -1405,8 +1517,8 @@ class SoundSynthesizer {
       if (!audioCtx) return;
 
       try {
-        const now = audioCtx.currentTime + 0.03;
-        const step = 0.22; // ~136 BPM upbeat tempo (16 steps = 3.52s per bar loop)
+        const now = audioCtx.currentTime;
+        const step = 0.22;
 
         const leadNotes: { stepIdx: number; freq: number; dur: number }[] = [
           { stepIdx: 0, freq: 523.25, dur: 0.18 },
@@ -1415,12 +1527,11 @@ class SoundSynthesizer {
           { stepIdx: 3, freq: 1046.5, dur: 0.38 },
           { stepIdx: 5, freq: 783.99, dur: 0.18 },
           { stepIdx: 6, freq: 1046.5, dur: 0.38 },
-          { stepIdx: 8, freq: 880.0, dur: 0.2 },
-          { stepIdx: 9, freq: 1046.5, dur: 0.2 },
-          { stepIdx: 10, freq: 987.77, dur: 0.2 },
-          { stepIdx: 11, freq: 783.99, dur: 0.2 },
-          { stepIdx: 12, freq: 1174.66, dur: 0.22 },
-          { stepIdx: 13, freq: 987.77, dur: 0.2 },
+          { stepIdx: 8, freq: 880.0, dur: 0.18 },
+          { stepIdx: 9, freq: 1046.5, dur: 0.18 },
+          { stepIdx: 10, freq: 1174.66, dur: 0.18 },
+          { stepIdx: 11, freq: 1318.51, dur: 0.38 },
+          { stepIdx: 13, freq: 1174.66, dur: 0.18 },
           { stepIdx: 14, freq: 1046.5, dur: 0.42 },
         ];
 
@@ -1430,7 +1541,7 @@ class SoundSynthesizer {
           { stepIdx: 4, freq: 130.81, dur: 0.35 },
           { stepIdx: 6, freq: 196.0, dur: 0.35 },
           { stepIdx: 8, freq: 174.61, dur: 0.35 },
-          { stepIdx: 10, freq: 196.0, dur: 0.35 },
+          { stepIdx: 10, freq: 220.0, dur: 0.35 },
           { stepIdx: 12, freq: 196.0, dur: 0.35 },
           { stepIdx: 14, freq: 130.81, dur: 0.4 },
         ];
