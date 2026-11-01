@@ -314,19 +314,21 @@ export const ClassroomGameView: React.FC = () => {
             <div className="w-full h-full bg-slate-900/95 border-2 border-amber-400/75 rounded-2xl p-4 flex flex-col items-center justify-center text-center gap-3 shadow-2xl">
               <Flag className="w-10 h-10 text-amber-400" />
               <div className="text-xs font-black text-amber-300 uppercase tracking-wider">
-                Cột Trái 1/3 Từ Trên Xuống • Câu Hỏi & Các Đáp Án
+                Cột Trái 1/3 Từ Trên Xuống • Câu Hỏi & Các Đáp Án (Tạo Bởi AI)
               </div>
               <div className="font-black text-base sm:text-lg text-white uppercase">
-                {displayLessonTitle}
+                {currentQuiz ? displayLessonTitle : 'CHƯA CHỌN HOẶC TẠO BỘ CÂU HỎI'}
               </div>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                Nội dung câu hỏi và 4 đáp án A, B, C, D sẽ hiển thị dọc từ trên xuống tại đây với cỡ chữ lớn và thời gian 1 phút (60 giây) mỗi câu.
+                {currentQuiz
+                  ? 'Nội dung câu hỏi và 4 đáp án A, B, C, D sẽ hiển thị dọc từ trên xuống tại đây với cỡ chữ lớn và thời gian 1 phút (60 giây) mỗi câu.'
+                  : 'Ứng dụng không sử dụng bộ câu hỏi mẫu cố định. Vui lòng bấm "CÀI ĐẶT BÀI & TẠO CÂU HỎI BẰNG AI" để tải sách giáo khoa PDF hoặc nhập tên bài học.'}
               </p>
               <button
-                onClick={startRace}
+                onClick={currentQuiz ? startRace : openSetup}
                 className="py-2.5 px-5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-xl cursor-pointer shadow-lg text-xs sm:text-sm"
               >
-                BẮT ĐẦU CHƠI
+                {currentQuiz ? 'BẮT ĐẦU CHƠI' : 'CÀI ĐẶT BÀI & TẠO CÂU HỎI BẰNG AI'}
               </button>
             </div>
           )}

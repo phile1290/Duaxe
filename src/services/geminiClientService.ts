@@ -3,6 +3,10 @@ import {
   resolveVisualDisplayMode,
   getUniformOptionVisuals,
 } from '../components/ClassroomGame/QuestionVisualIllustration';
+import {
+  preparePdfLessonForGemini,
+  PdfPageImagePart,
+} from './pdfProcessorService';
 
 const GEMINI_API_KEY_STORAGE_KEY = 'FOREST_CLIMB_GEMINI_API_KEY_V1';
 const LEGACY_API_KEY_STORAGE_KEYS = [
@@ -377,6 +381,7 @@ export async function extractQuizWithGemini(params: {
   content?: string;
   pdfBase64?: string | null;
   excludeQuestions?: string[];
+  onStatusUpdate?: (statusText: string) => void;
 }): Promise<{
   success: boolean;
   questions?: Question[];
@@ -387,7 +392,6 @@ export async function extractQuizWithGemini(params: {
 }> {
   const userKey = getStoredGeminiApiKey();
 
-  // Gọi qua Backend Server (/api/gemini/extract-quiz)
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -395,45 +399,79 @@ export async function extractQuizWithGemini(params: {
     headers['x-gemini-api-key'] = userKey;
   }
 
-  const tryServerCall = async (includePdf: boolean) => {
+  try {
+    let pdfPageImages: PdfPageImagePart[] = [];
+    let extractedPdfText = '';
+    let resolvedLessonTitleFromToc: string | undefined = undefined;
+    let inlineSmallPdfBase64: string | null = null;
+
+    if (params.pdfBase64) {
+      try {
+        const prepared = await preparePdfLessonForGemini({
+          pdfBase64: params.pdfBase64,
+          lessonTitle: params.lessonTitle,
+          subject: params.subject || 'Kỹ năng số',
+          grade: params.grade || 4,
+          apiKey: userKey || undefined,
+          onStatusUpdate: params.onStatusUpdate,
+        });
+        pdfPageImages = prepared.pageImages;
+        extractedPdfText = prepared.extractedText;
+        resolvedLessonTitleFromToc = prepared.resolvedLessonTitle;
+      } catch (pdfPrepErr: any) {
+        const prepAnalysis = analyzeGeminiError(pdfPrepErr);
+        if (prepAnalysis.isQuotaError || prepAnalysis.isAuthError) {
+          return {
+            success: false,
+            isQuotaError: prepAnalysis.isQuotaError,
+            isAuthError: prepAnalysis.isAuthError,
+            message: prepAnalysis.formattedMessage,
+          };
+        }
+        // Nếu file PDF nhỏ (<= 3.2MB base64) có thể gửi trực tiếp
+        if (params.pdfBase64.length <= 3_200_000) {
+          inlineSmallPdfBase64 = params.pdfBase64;
+        } else {
+          return {
+            success: false,
+            message:
+              'Không thể đọc tệp PDF đã tải lên: ' +
+              (pdfPrepErr?.message || 'Vui lòng kiểm tra lại tệp PDF sách giáo khoa.'),
+          };
+        }
+      }
+    }
+
+    const effectiveLessonTitle =
+      resolvedLessonTitleFromToc || params.lessonTitle;
+
+    params.onStatusUpdate?.(
+      `AI Gemini (gemini-3-flash-preview) đang biên soạn ${params.questionCount} câu hỏi chuyên sâu từ nội dung bài "${effectiveLessonTitle.toUpperCase()}"...`
+    );
+
     const response = await fetch('/api/gemini/extract-quiz', {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        ...params,
-        pdfBase64: includePdf ? params.pdfBase64 : null,
+        lessonTitle: effectiveLessonTitle,
+        originalUserLessonInput: params.lessonTitle,
+        resolvedLessonTitleFromToc,
+        subject: params.subject,
+        grade: params.grade,
+        className: params.className,
+        questionCount: params.questionCount,
+        content: params.content,
+        extractedPdfText,
+        pdfPageImages,
+        pdfBase64: inlineSmallPdfBase64,
+        excludeQuestions: params.excludeQuestions,
         apiKey: userKey || undefined,
       }),
     });
-    const data = await response.json().catch(() => null);
-    if (!response.ok) {
-      const errText = data?.message || data?.error || `HTTP ${response.status}`;
-      throw new Error(errText);
-    }
-    return data;
-  };
 
-  try {
-    let result: any;
-    try {
-      const canSendPdfToServer =
-        Boolean(params.pdfBase64) && (params.pdfBase64?.length || 0) <= 18_500_000;
-      result = await tryServerCall(canSendPdfToServer);
-    } catch (firstErr: any) {
-      const firstAnalysis = analyzeGeminiError(firstErr);
-      if (firstAnalysis.isQuotaError || firstAnalysis.isAuthError) {
-        return {
-          success: false,
-          isQuotaError: firstAnalysis.isQuotaError,
-          isAuthError: firstAnalysis.isAuthError,
-          message: firstAnalysis.formattedMessage,
-        };
-      }
-      if (params.pdfBase64) {
-        result = await tryServerCall(false);
-      } else {
-        throw firstErr;
-      }
+    const result = await response.json().catch(() => null);
+    if (!response.ok && !result) {
+      throw new Error(`HTTP ${response.status}`);
     }
 
     if (result?.success && Array.isArray(result.data?.questions) && result.data.questions.length > 0) {
@@ -442,7 +480,10 @@ export async function extractQuizWithGemini(params: {
         params.excludeQuestions
       );
       const resolvedTitle = String(
-        result.data.lessonTitle || params.lessonTitle || 'BÀI HỌC'
+        resolvedLessonTitleFromToc ||
+          result.data.lessonTitle ||
+          params.lessonTitle ||
+          'BÀI HỌC'
       )
         .trim()
         .toUpperCase();
@@ -454,7 +495,9 @@ export async function extractQuizWithGemini(params: {
       };
     }
 
-    const errAnalysis = analyzeGeminiError(result?.message || result?.error || '');
+    const errAnalysis = analyzeGeminiError(
+      result?.message || result?.error || `HTTP ${response.status}`
+    );
     return {
       success: false,
       isQuotaError: Boolean(result?.isQuotaError || errAnalysis.isQuotaError),

@@ -79,6 +79,7 @@ export const AiQuizGenerator: React.FC = () => {
         content: rawText,
         pdfBase64,
         excludeQuestions: previousQuestionTexts,
+        onStatusUpdate: (msg) => setStatusMessage(msg),
       });
 
       if (result.success && result.questions && result.questions.length > 0) {

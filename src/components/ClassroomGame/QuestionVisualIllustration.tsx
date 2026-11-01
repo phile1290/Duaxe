@@ -85,7 +85,14 @@ export type SemanticTopicKey =
   | 'paper_pinwheel'
   | 'wrench_screwdriver'
   | 'solar_wind_model'
-  // Kỹ năng số - An toàn mạng & Công dân số
+  // Kỹ năng số - Bản đồ số, đánh giá địa điểm, lịch trình, làm việc nhóm, biểu đồ, sơ đồ tư duy & an toàn mạng
+  | 'google_maps_pin'
+  | 'star_rating_review'
+  | 'travel_itinerary'
+  | 'online_team_meeting'
+  | 'data_chart_report'
+  | 'mind_map_diagram'
+  | 'digital_footprint'
   | 'strong_password'
   | 'shield_antivirus'
   | 'phishing_warning'
@@ -188,6 +195,13 @@ export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): S
     'paper_pinwheel',
     'wrench_screwdriver',
     'solar_wind_model',
+    'google_maps_pin',
+    'star_rating_review',
+    'travel_itinerary',
+    'online_team_meeting',
+    'data_chart_report',
+    'mind_map_diagram',
+    'digital_footprint',
     'strong_password',
     'shield_antivirus',
     'phishing_warning',
@@ -555,6 +569,77 @@ export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): S
     ])
   ) {
     return 'neural_brain';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'google maps',
+      'bản đồ số',
+      'tìm kiếm địa điểm',
+      'khám phá địa điểm',
+      'chỉ đường',
+      'vị trí địa điểm',
+      'ghim bản đồ',
+    ])
+  ) {
+    return 'google_maps_pin';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'đánh giá chất lượng địa điểm',
+      'xếp hạng sao',
+      'số sao đánh giá',
+      'nhận xét của người dùng',
+      'bình luận đánh giá',
+      '5 sao',
+      '4.8 sao',
+    ])
+  ) {
+    return 'star_rating_review';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'lịch trình du lịch',
+      'xây dựng lịch trình',
+      'kế hoạch chuyến đi',
+    ])
+  ) {
+    return 'travel_itinerary';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'nhóm trực tuyến',
+      'giao tiếp nhóm trực tuyến',
+      'tổ chức nhóm trực tuyến',
+      'họp trực tuyến',
+    ])
+  ) {
+    return 'online_team_meeting';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'báo cáo số liệu bằng biểu đồ',
+      'biểu đồ cột',
+      'biểu đồ số liệu',
+    ])
+  ) {
+    return 'data_chart_report';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'sơ đồ tư duy',
+      'hệ thống kiến thức bằng sơ đồ tư duy',
+    ])
+  ) {
+    return 'mind_map_diagram';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'dấu chân kĩ thuật số',
+      'dấu chân kỹ thuật số',
+      'dấu vết trên mạng',
+    ])
+  ) {
+    return 'digital_footprint';
   }
   if (
     hasAnyWholeWord(combined, [
@@ -2089,6 +2174,118 @@ export const CustomTopicSvgRenderer: React.FC<{
       );
 
     // ================= KỸ NĂNG SỐ & TRÍ TUỆ NHÂN TẠO (AI) =================
+    case 'google_maps_pin':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Bản đồ số Google Maps & Ghim vị trí địa điểm */}
+          <rect x="20" y="18" width="120" height="84" rx="12" fill="#0f172a" stroke="#38bdf8" strokeWidth="3" />
+          <path d="M20 52 L72 34 L140 66" fill="none" stroke="#334155" strokeWidth="8" />
+          <path d="M56 18 L92 102" fill="none" stroke="#fde047" strokeWidth="5" strokeDasharray="6 4" />
+          <path
+            d="M80 22 C66 22, 56 32, 56 45 C56 63, 80 86, 80 86 C80 86, 104 63, 104 45 C104 32, 94 22, 80 22 Z"
+            fill="#ef4444"
+            stroke="#ffffff"
+            strokeWidth="3"
+          />
+          <circle cx="80" cy="44" r="9" fill="#fef08a" />
+        </svg>
+      );
+
+    case 'star_rating_review':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Đánh giá chất lượng địa điểm bằng số sao & nhận xét trên Google Maps */}
+          <rect x="16" y="20" width="128" height="80" rx="14" fill="#1e293b" stroke="#fbbf24" strokeWidth="3" />
+          {[36, 58, 80, 102, 124].map((cx, i) => (
+            <polygon
+              key={i}
+              points={`${cx},36 ${cx + 3.5},43 ${cx + 11},44 ${cx + 5.5},49 ${cx + 7},57 ${cx},53 ${cx - 7},57 ${cx - 5.5},49 ${cx - 11},44 ${cx - 3.5},43`}
+              fill="#facc15"
+              stroke="#fef08a"
+              strokeWidth="1"
+            />
+          ))}
+          <rect x="30" y="68" width="100" height="8" rx="4" fill="#38bdf8" />
+          <rect x="30" y="82" width="72" height="7" rx="3.5" fill="#94a3b8" />
+        </svg>
+      );
+
+    case 'travel_itinerary':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Lịch trình du lịch với thông tin số */}
+          <rect x="28" y="16" width="104" height="88" rx="12" fill="#1e293b" stroke="#38bdf8" strokeWidth="3" />
+          <circle cx="52" cy="40" r="6" fill="#22c55e" />
+          <circle cx="52" cy="62" r="6" fill="#facc15" />
+          <circle cx="52" cy="84" r="6" fill="#ef4444" />
+          <line x1="52" y1="46" x2="52" y2="56" stroke="#94a3b8" strokeWidth="2.5" strokeDasharray="3 3" />
+          <line x1="52" y1="68" x2="52" y2="78" stroke="#94a3b8" strokeWidth="2.5" strokeDasharray="3 3" />
+          <line x1="68" y1="40" x2="114" y2="40" stroke="#e2e8f0" strokeWidth="5" strokeLinecap="round" />
+          <line x1="68" y1="62" x2="114" y2="62" stroke="#e2e8f0" strokeWidth="5" strokeLinecap="round" />
+          <line x1="68" y1="84" x2="104" y2="84" stroke="#e2e8f0" strokeWidth="5" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'online_team_meeting':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Tổ chức & giao tiếp nhóm trực tuyến */}
+          <rect x="20" y="18" width="120" height="84" rx="12" fill="#0f172a" stroke="#38bdf8" strokeWidth="3" />
+          <rect x="28" y="26" width="50" height="32" rx="6" fill="#1e293b" stroke="#60a5fa" strokeWidth="2" />
+          <rect x="82" y="26" width="50" height="32" rx="6" fill="#1e293b" stroke="#4ade80" strokeWidth="2" />
+          <rect x="28" y="62" width="50" height="32" rx="6" fill="#1e293b" stroke="#facc15" strokeWidth="2" />
+          <rect x="82" y="62" width="50" height="32" rx="6" fill="#1e293b" stroke="#c084fc" strokeWidth="2" />
+          <circle cx="53" cy="40" r="7" fill="#60a5fa" />
+          <circle cx="107" cy="40" r="7" fill="#4ade80" />
+          <circle cx="53" cy="76" r="7" fill="#facc15" />
+          <circle cx="107" cy="76" r="7" fill="#c084fc" />
+        </svg>
+      );
+
+    case 'data_chart_report':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Báo cáo số liệu bằng biểu đồ */}
+          <line x1="28" y1="96" x2="136" y2="96" stroke="#cbd5e1" strokeWidth="4" strokeLinecap="round" />
+          <line x1="28" y1="20" x2="28" y2="96" stroke="#cbd5e1" strokeWidth="4" strokeLinecap="round" />
+          <rect x="42" y="60" width="18" height="34" rx="4" fill="#38bdf8" />
+          <rect x="72" y="38" width="18" height="56" rx="4" fill="#facc15" />
+          <rect x="102" y="24" width="18" height="70" rx="4" fill="#22c55e" />
+        </svg>
+      );
+
+    case 'mind_map_diagram':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Hệ thống kiến thức bằng sơ đồ tư duy */}
+          <line x1="80" y1="60" x2="34" y2="30" stroke="#38bdf8" strokeWidth="4" />
+          <line x1="80" y1="60" x2="126" y2="30" stroke="#4ade80" strokeWidth="4" />
+          <line x1="80" y1="60" x2="34" y2="90" stroke="#facc15" strokeWidth="4" />
+          <line x1="80" y1="60" x2="126" y2="90" stroke="#c084fc" strokeWidth="4" />
+          <ellipse cx="80" cy="60" rx="26" ry="16" fill="#f59e0b" stroke="#fef08a" strokeWidth="3" />
+          <ellipse cx="34" cy="30" rx="18" ry="11" fill="#0284c7" stroke="#bae6fd" strokeWidth="2" />
+          <ellipse cx="126" cy="30" rx="18" ry="11" fill="#16a34a" stroke="#bbf7d0" strokeWidth="2" />
+          <ellipse cx="34" cy="90" rx="18" ry="11" fill="#ca8a04" stroke="#fef08a" strokeWidth="2" />
+          <ellipse cx="126" cy="90" rx="18" ry="11" fill="#9333ea" stroke="#e9d5ff" strokeWidth="2" />
+        </svg>
+      );
+
+    case 'digital_footprint':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Dấu chân kỹ thuật số trên môi trường mạng */}
+          <circle cx="80" cy="60" r="42" fill="#0f172a" stroke="#38bdf8" strokeWidth="3" strokeDasharray="6 4" />
+          <ellipse cx="70" cy="68" rx="10" ry="18" transform="rotate(-12 70 68)" fill="#38bdf8" />
+          <ellipse cx="92" cy="54" rx="10" ry="18" transform="rotate(12 92 54)" fill="#facc15" />
+          <circle cx="62" cy="44" r="3.5" fill="#38bdf8" />
+          <circle cx="70" cy="42" r="3.5" fill="#38bdf8" />
+          <circle cx="78" cy="45" r="3.5" fill="#38bdf8" />
+          <circle cx="86" cy="30" r="3.5" fill="#facc15" />
+          <circle cx="94" cy="28" r="3.5" fill="#facc15" />
+          <circle cx="102" cy="31" r="3.5" fill="#facc15" />
+        </svg>
+      );
+
     case 'strong_password':
       return (
         <svg viewBox="0 0 160 120" className={className}>

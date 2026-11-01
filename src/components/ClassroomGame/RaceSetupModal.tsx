@@ -278,7 +278,11 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       );
       setDetectedSavedQuiz(found);
       if (found) {
-        setUseSavedQuiz(true);
+        // Nếu người dùng vừa tải file PDF lên thì ưu tiên trích xuất bộ câu hỏi mới từ file PDF vừa tải,
+        // trừ khi người dùng chưa tải file PDF nào thì mới tự động bật dùng lại bộ câu hỏi đã lưu.
+        if (!pdfBase64) {
+          setUseSavedQuiz(true);
+        }
         if (!lessonTitle.trim() && found.lessonTitle) {
           setLessonTitle(found.lessonTitle);
         }
@@ -286,7 +290,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     } else {
       setDetectedSavedQuiz(null);
     }
-  }, [currentClassId, classNameInput, lessonTitle, weekNumber, subject, currentGradeGroupId, savedGradeGroups]);
+  }, [currentClassId, classNameInput, lessonTitle, weekNumber, subject, currentGradeGroupId, savedGradeGroups, pdfBase64]);
 
   if (!isOpen) return null;
 
@@ -579,6 +583,8 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     const sizeKB = (file.size / 1024).toFixed(1);
     const sizeStr = file.size > 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(2)} MB` : `${sizeKB} KB`;
     setPdfFileSize(sizeStr);
+    // Khi người dùng chủ động tải file PDF sách giáo khoa lên, mặc định chuyển sang chế độ tạo câu hỏi mới từ file PDF này
+    setUseSavedQuiz(false);
 
     const reader = new FileReader();
     reader.onload = () => {
@@ -733,6 +739,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
         questionCount,
         content: `Bám sát 100% nội dung bài học "${upperLessonInput}" của môn ${subject} (Khối ${detectedGradeNum} - Lớp ${cleanClassName}). Tài liệu tải lên: ${pdfFileName || 'Sách giáo khoa GDPT 2018'}. Bắt buộc tạo ${questionCount} câu hỏi hoàn toàn khác nhau (không lặp lại), có từ 1 đến 3 câu hỏi nâng cao và ưu tiên hình ảnh minh họa (chỉ hiển thị 1 trong 2 nơi: ở câu hỏi hoặc ở 4 đáp án).`,
         pdfBase64,
+        onStatusUpdate: (msg) => setStatusMessage(msg),
       });
 
       if (res.success && res.questions && res.questions.length > 0) {

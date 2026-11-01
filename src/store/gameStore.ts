@@ -318,13 +318,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   currentClass: INITIAL_CLASS,
   students: INITIAL_STUDENTS,
   selectedWeek: 1,
-  quizzes: PREBUILT_QUIZZES.map((q) => ({ ...q, lessonTitle: q.lessonTitle.toUpperCase() })),
-  currentQuiz: {
-    ...PREBUILT_QUIZZES[0],
-    lessonTitle: PREBUILT_QUIZZES[0].lessonTitle.toUpperCase(),
-  },
+  quizzes: [],
+  currentQuiz: null,
   activeQuestionIndex: 0,
-  currentQuestion: PREBUILT_QUIZZES[0].questions[0] || null,
+  currentQuestion: null,
 
   gameMode: 'team',
   racers: createInitialRacers(INITIAL_CLASS.teams, INITIAL_STUDENTS),
@@ -599,6 +596,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   startRace: () => {
     const { racers, currentQuiz } = get();
+    if (!currentQuiz || !currentQuiz.questions || currentQuiz.questions.length === 0) {
+      set({ isSetupOpen: true });
+      return;
+    }
     sound.stopCelebrationMusic();
     sound.playEngineRev();
 
@@ -622,7 +623,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       studentCallCounts: {},
       sessionStudentRecords: {},
       activeQuestionIndex: 0,
-      currentQuestion: currentQuiz?.questions[0] || null,
+      currentQuestion: currentQuiz.questions[0] || null,
       gameState: 'question',
       lastFeedback: null,
       winnerRacer: null,
