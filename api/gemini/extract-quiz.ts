@@ -29,21 +29,151 @@ function stripOptionPrefixServer(rawOption: string): string {
   return text;
 }
 
+function stripDecorativeEmojisServer(text: string): string {
+  return String(text || '')
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizePedagogicalQuestionStemServer(
+  rawQuestion: string,
+  options: string[],
+  correctIndex: number,
+  explanation: string
+): string {
+  let q = String(rawQuestion || '')
+    .normalize('NFC')
+    .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)-]?\s*/i, '')
+    .trim();
+  if (!q) return '';
+
+  q = q
+    .replace(
+      /^(?:theo|dựa\s+vào|căn\s+cứ\s+vào|ở|trong|tại)\s+(?:gạch\s+đầu\s+(?:hàng|dòng)|dấu\s+gạch\s+ngang|chấm\s+tròn|ý|dòng|đoạn|khổ|mục|nội\s+dung|phần|bảng|hộp\s+thông\s+tin)\s*(?:số|thứ)?\s*(?:\d+|[ivx]+|một|hai|ba|bốn|năm|sáu|nhất|nhì|tư|đầu\s+tiên|cuối\s+cùng)(?:\s+(?:của|trong|thuộc)\s+(?:nội\s+dung|mục|phần|bài\s+học|hoạt\s+động|trang)\s*(?:số|thứ)?\s*(?:\d+|[a-z]|[ivx]+|một|hai|ba|bốn|năm)?)?\s*[,.:;-]?\s*/i,
+      ''
+    )
+    .replace(
+      /^(?:theo|trong|ở)\s+(?:nội\s+dung|mục|phần|hoạt\s+động)\s*(?:số|thứ)?\s*(?:\d+|[a-z]|[ivx]+|một|hai|ba|bốn|năm)(?:\s*,\s*(?:gạch\s+đầu\s+(?:hàng|dòng)|ý|dòng|đoạn)\s*(?:số|thứ)?\s*(?:\d+|một|hai|ba|bốn|năm|nhất|nhì|tư))?\s*[,.:;-]?\s*/i,
+      ''
+    )
+    .trim();
+
+  const isLayoutMemorizationQuestion =
+    /(?:gạch\s*đầu\s*(?:hàng|dòng)|dấu\s*gạch\s*ngang|chấm\s*tròn|ý\s*thứ|dòng\s*thứ|đoạn\s*thứ|mục\s*số|nội\s*dung\s*(?:số|thứ))\s*(?:thứ\s*)?(?:\d+|một|hai|ba|bốn|năm|sáu|nhất|nhì|tư|đầu\s*tiên|cuối\s*cùng)\b.*(?:nói\s*về|đề\s*cập|trình\s*bày|cho\s*biết|nêu|nhắc\s*đến|hướng\s*dẫn|là\s*gì|vấn\s*đề\s*gì|nội\s*dung\s*gì)/i.test(
+      q
+    );
+
+  if (isLayoutMemorizationQuestion) {
+    const cleanExp = String(explanation || '')
+      .replace(
+        /^(?:theo|ở|trong)\s+(?:gạch\s+đầu\s+(?:hàng|dòng)|mục|nội\s+dung|phần)[^,.:;]*[,.:;-]\s*/i,
+        ''
+      )
+      .trim();
+    if (cleanExp && cleanExp.length > 20) {
+      q = 'Trong bài học, phát biểu nào dưới đây nêu đúng kiến thức và cách thực hiện chính xác nhất?';
+    } else if (Array.isArray(options) && options[correctIndex]) {
+      q = 'Phương án nào dưới đây thể hiện đúng nhất nội dung kiến thức trọng tâm trong bài học?';
+    }
+  }
+
+  if (q.length > 0) {
+    q = q.charAt(0).toUpperCase() + q.slice(1);
+  }
+  return q;
+}
+
+function inferServerVisualKeyFromContext(text: string): string {
+  const s = String(text || '').toLowerCase();
+  if (!s) return '';
+  if (/1\s*sao|2\s*sao|ít\s*sao|đánh\s*giá\s*thấp|chất\s*lượng\s*kém/.test(s)) return 'low_star_rating';
+  if (/nhận\s*xét|bình\s*luận|ý\s*kiến\s*đánh\s*giá|phản\s*hồi\s*của\s*khách/.test(s)) return 'user_review_comment';
+  if (/hình\s*ảnh\s*thực\s*tế|ảnh\s*chụp\s*địa\s*điểm|xem\s*ảnh\s*địa\s*điểm/.test(s)) return 'location_photo_gallery';
+  if (/giờ\s*mở\s*cửa|giờ\s*đóng\s*cửa|thời\s*gian\s*hoạt\s*động|số\s*điện\s*thoại\s*liên\s*hệ/.test(s)) return 'opening_hours_info';
+  if (/chỉ\s*đường|tìm\s*đường|lộ\s*trình\s*di\s*chuyển|quãng\s*đường|khoảng\s*cách/.test(s)) return 'route_directions';
+  if (/xếp\s*hạng\s*sao|số\s*sao|5\s*sao|4\.\d\s*sao|đánh\s*giá\s*chất\s*lượng\s*địa\s*điểm|chất\s*lượng\s*địa\s*điểm/.test(s)) return 'star_rating_review';
+  if (/google\s*maps|bản\s*đồ\s*số|khám\s*phá\s*địa\s*điểm|tìm\s*kiếm\s*địa\s*điểm/.test(s)) return 'google_maps_pin';
+  if (/lịch\s*trình\s*du\s*lịch|kế\s*hoạch\s*chuyến\s*đi|xây\s*dựng\s*lịch\s*trình/.test(s)) return 'travel_itinerary';
+  if (/phân\s*công\s*nhiệm\s*vụ|bảng\s*công\s*việc|giao\s*việc/.test(s)) return 'shared_task_board';
+  if (/giao\s*tiếp\s*nhóm|thảo\s*luận\s*nhóm|tin\s*nhắn\s*nhóm/.test(s)) return 'team_chat_message';
+  if (/nhóm\s*trực\s*tuyến|tổ\s*chức\s*nhóm|họp\s*trực\s*tuyến/.test(s)) return 'online_team_meeting';
+  if (/biểu\s*đồ\s*tròn|biểu\s*đồ\s*hình\s*quạt|tỉ\s*lệ\s*phần\s*trăm/.test(s)) return 'pie_chart_data';
+  if (/báo\s*cáo\s*số\s*liệu|biểu\s*đồ\s*cột|biểu\s*đồ|bảng\s*số\s*liệu/.test(s)) return 'data_chart_report';
+  if (/sơ\s*đồ\s*tư\s*duy|nhánh\s*chính|nhánh\s*phụ|chủ\s*đề\s*trung\s*tâm/.test(s)) return 'mind_map_diagram';
+  if (/scratchjr|khối\s*lệnh\s*chuyển\s*động|lập\s*trình\s*nhân\s*vật/.test(s)) return 'motion_code_block';
+  if (/dấu\s*chân\s*k[ĩỹ]\s*thuật\s*số|dấu\s*vết\s*trên\s*mạng/.test(s)) return 'digital_footprint';
+  if (/sáng\s*tạo\s*hình\s*ảnh\s*với\s*ai|vẽ\s*tranh\s*bằng\s*ai|tạo\s*ảnh\s*bằng\s*ai/.test(s)) return 'ai_image_generator';
+  if (/mật\s*khẩu\s*mạnh|mật\s*khẩu\s*an\s*toàn/.test(s)) return 'strong_password';
+  if (/bảo\s*vệ\s*thông\s*tin|khiên\s*bảo\s*mật|diệt\s*virus/.test(s)) return 'shield_antivirus';
+  if (/lừa\s*đảo\s*trực\s*tuyến|liên\s*kết\s*lạ/.test(s)) return 'phishing_warning';
+  if (/lưu\s*trữ\s*đám\s*mây|sao\s*lưu/.test(s)) return 'cloud_storage';
+  if (/máy\s*tìm\s*kiếm|từ\s*khóa\s*tìm\s*kiếm/.test(s)) return 'search_engine';
+  if (/tư\s*thế\s*ngồi|khoảng\s*cách\s*từ\s*mắt/.test(s)) return 'ergonomic_posture';
+  if (/hàng\s*phím\s*cơ\s*sở|gõ\s*bàn\s*phím\s*bằng\s*10\s*ngón|phím\s*có\s*gai/.test(s)) return 'keyboard_typing_hands';
+  if (/cây\s*thư\s*mục|thư\s*mục\s*con/.test(s)) return 'file_document_tree';
+  return '';
+}
+
 function sanitizeQuestionsArrayServer(questions: any[]): any[] {
   if (!Array.isArray(questions)) return [];
   return questions.map((q) => {
     if (!q || typeof q !== 'object') return q;
-    const rawQ = String(q.question || '')
-      .normalize('NFC')
-      .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)-]?\s*/i, '')
-      .trim();
-    const cleanOptions = Array.isArray(q.options)
+    const rawOptions = Array.isArray(q.options)
       ? q.options.map((opt: any) => stripOptionPrefixServer(String(opt || '')))
-      : q.options;
+      : [];
+    const correctIdx =
+      typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
+        ? q.correctIndex
+        : 0;
+    const explanation = String(q.explanation || '').normalize('NFC').trim();
+    const cleanedQuestion = sanitizePedagogicalQuestionStemServer(
+      String(q.question || ''),
+      rawOptions,
+      correctIdx,
+      explanation
+    );
+
+    const rawOptionVisuals = Array.isArray(q.optionVisuals)
+      ? q.optionVisuals.map((v: any) => String(v || '').trim()).filter(Boolean)
+      : [];
+    const uniqueOptionVisuals = new Set(rawOptionVisuals.map((v) => v.toLowerCase()));
+    const isOptionsImageMode =
+      q.visualDisplayMode === 'options_image' &&
+      rawOptionVisuals.length === 4 &&
+      uniqueOptionVisuals.size >= 3;
+
+    if (isOptionsImageMode) {
+      return {
+        ...q,
+        question: stripDecorativeEmojisServer(cleanedQuestion || q.question),
+        options: rawOptions,
+        visualDisplayMode: 'options_image',
+        visualKey: '',
+        visualData: '',
+        questionSvg: '',
+        optionVisuals: rawOptionVisuals,
+      };
+    }
+
+    const existingVisualKey = String(q.visualKey || '').trim();
+    const inferredVisualKey =
+      existingVisualKey ||
+      inferServerVisualKeyFromContext(
+        `${cleanedQuestion} ${rawOptions[correctIdx] || ''} ${explanation}`
+      );
+    const hasQuestionVisual = Boolean(inferredVisualKey || String(q.visualData || '').trim());
+
     return {
       ...q,
-      question: rawQ || q.question,
-      options: cleanOptions,
+      question: cleanedQuestion || q.question,
+      options: hasQuestionVisual
+        ? rawOptions.map((opt) => stripDecorativeEmojisServer(opt) || opt)
+        : rawOptions,
+      visualDisplayMode: hasQuestionVisual ? 'question_image' : q.visualDisplayMode || 'question_image',
+      visualKey: inferredVisualKey,
+      optionVisuals: [],
+      optionSvgs: [],
     };
   });
 }
@@ -295,7 +425,7 @@ Nhiệm vụ của bạn là đọc kỹ nội dung bài học "${lessonTitle}"$
         : ''
     } thuộc môn "${subject}" (Khối ${detectedGrade} ${
       className ? `- Lớp ${className}` : ''
-    }) và tài liệu Sách Giáo Khoa đính kèm để biên soạn đúng ${questionCount} câu hỏi trắc nghiệm khách quan MANG TÍNH CHIỀU SÂU SƯ PHẠM.
+    }) và tài liệu Sách Giáo Khoa đính kèm để biên soạn đúng ${questionCount} câu hỏi trắc nghiệm khách quan MANG TÍNH CHIỀU SÂU SƯ PHẠM, TRỰC QUAN VÀ DỄ HIỂU.
 
 YÊU CẦU BẮT BUỘC TUYỆT ĐỐI:
 1. BÁM SÁT 100% TÀI LIỆU PDF VÀ THÔNG TIN BÀI HỌC NGƯỜI DÙNG CUNG CẤP — TUYỆT ĐỐI KHÔNG BỊA ĐẶT TÊN BÀI HỌC KHÁC:
@@ -313,9 +443,11 @@ YÊU CẦU BẮT BUỘC TUYỆT ĐỐI:
      resolvedLessonTitleFromToc ? ` (Giữ đúng "${resolvedLessonTitleFromToc}")` : ''
    }.
 
-2. CÂU HỎI MANG TÍNH CHIỀU SÂU SƯ PHẠM & TUYỆT ĐỐI KHÔNG TRÙNG LẶP NỘI DUNG:
-   - Bộ đề có ${questionCount} câu hỏi thì cả ${questionCount} câu phải hoàn toàn khác nhau, khai thác sâu từng đơn vị kiến thức từ đầu đến cuối bài học trong tài liệu (khái niệm, ý nghĩa, các bước thực hiện, cách quan sát đánh giá thông tin, tình huống vận dụng thực tế của học sinh).
-   - TUYỆT ĐỐI KHÔNG sử dụng lại câu hỏi có nội dung trùng lặp vì sẽ gây nhàm chán cho học sinh.${exclusionBlock}
+2. NGHIÊM CẤM TUYỆT ĐỐI CÁC CÂU HỎI ĐÁNH ĐỐ, CÂU HỎI HỌC VẸT VỊ TRÍ BỐ CỤC VĂN BẢN HOẶC BẪY NGÔN TỪ:
+   - TUYỆT ĐỐI KHÔNG đặt câu hỏi dựa trên vị trí trình bày hình thức hay thứ tự bố cục của sách giáo khoa / tài liệu (Ví dụ: NGHIÊM CẤM hỏi "Gạch đầu hàng/dòng thứ mấy của nội dung số mấy nói về vấn đề gì?", "Ý thứ mấy trong mục 1 nêu gì?", "Đoạn văn thứ mấy ở trang số mấy viết gì?", "Trong Hình số 2 nhân vật nào đang nói gì?" hay "Hộp thông tin màu gì...").
+   - TUYỆT ĐỐI KHÔNG đặt câu hỏi mẹo vặt, đánh đố chữ nghĩa, phủ định kép gây rối não cho học sinh tiểu học, hoặc hỏi các chi tiết phụ không mang giá trị kiến thức cốt lõi.
+   - MỖI CÂU HỎI PHẢI ĐỘC LẬP, RÕ RÀNG, TỰ ĐẦY ĐỦ NGỮ CẢNH: Học sinh chỉ cần đọc câu hỏi và quan sát hình ảnh minh họa trực quan trên màn hình trò chơi là hiểu ngay câu hỏi đang kiểm tra kiến thức, kỹ năng thực hành hay tình huống thực tế nào của bài học (không cần phải mở sách ra đếm dòng hay nhớ thứ tự gạch đầu dòng).
+   - Bộ đề có ${questionCount} câu hỏi thì cả ${questionCount} câu phải hoàn toàn khác nhau, khai thác sâu bản chất kiến thức, ý nghĩa, quy trình thao tác và tình huống vận dụng thực tế của học sinh. TUYỆT ĐỐI KHÔNG trùng lặp nội dung.${exclusionBlock}
 
 3. BẮT BUỘC CÓ TỪ 1 ĐẾN 3 CÂU HỎI NÂNG CAO (difficulty = "nang_cao", isAdvanced = true):
    - Trong bộ ${questionCount} câu hỏi phải có đúng ${targetAdvancedCount} câu hỏi nâng cao / vận dụng thực tế (đặt "difficulty": "nang_cao", "isAdvanced": true).
@@ -325,17 +457,20 @@ YÊU CẦU BẮT BUỘC TUYỆT ĐỐI:
    - Giao diện trò chơi đã có sẵn huy hiệu tròn A, B, C, D ở bên trái mỗi nút đáp án.
    - Do đó, trong mảng "options" gồm 4 phần tử, CHỈ GHI NỘI DUNG ĐÁP ÁN THUẦN TÚY, TUYỆT ĐỐI KHÔNG ghi kèm chữ cái "A.", "B.", "C.", "D." hay "Đáp án A:" ở đầu chuỗi!
 
-5. QUY TẮC HÌNH ẢNH MINH HỌA (CHỈ DÙNG KHI PHÙ HỢP 100% VỚI NỘI DUNG CÂU HỎI — KHÔNG VÌ HÌNH ẢNH MÀ ĐỔI CHỦ ĐỀ BÀI HỌC):
-   - Hình ảnh CHỈ ĐƯỢC HIỂN THỊ Ở 1 TRONG 2 NƠI:
-     + Chế độ 1 ("visualDisplayMode": "question_image"): Hình ảnh nằm ở câu hỏi -> 4 đáp án A, B, C, D BẮT BUỘC là văn bản thuần túy (optionVisuals = []).
-     + Chế độ 2 ("visualDisplayMode": "options_image"): Hình ảnh nằm ở cả 4 đáp án A, B, C, D -> Câu hỏi BẮT BUỘC là văn bản thuần túy (visualKey = "", visualData = "") và optionVisuals có đủ 4 mã hình ảnh cho 4 đáp án.
-     + Chế độ 3 ("visualDisplayMode": "text_only"): Câu hỏi kiến thức/tình huống thuần văn bản (visualKey = "", visualData = "", optionVisuals = []).
-   - LƯU Ý QUAN TRỌNG: Chỉ gắn mã "visualKey" khi câu hỏi thực sự nói về đúng đối tượng đó. Nếu câu hỏi kiểm tra kiến thức trong bài học mà không trùng với mã hình ảnh nào bên dưới, BẮT BUỘC đặt "visualDisplayMode": "text_only" (hoặc dùng emoji phù hợp trong visualData như "🗺️ ⭐ 📍", "📊 📈", "🤝 💻"). TUYỆT ĐỐI KHÔNG vì muốn dùng mã hình ảnh mà bịa ra câu hỏi lệch khỏi bài học!
-   - Danh mục mã hình ảnh chuẩn ("visualKey" / "optionVisuals"):
-     * Môn Kỹ năng số: "google_maps_pin", "star_rating_review", "travel_itinerary", "online_team_meeting", "data_chart_report", "mind_map_diagram", "digital_footprint", "scratch_icon", "ai_robot", "search_engine", "cloud_storage", "digital_citizenship", "strong_password", "shield_antivirus", "phishing_warning", "ergonomic_posture".
-     * Môn Tin học: "cpu_tower", "monitor", "mouse", "keyboard", "speaker", "printer", "headphones", "usb_drive", "hard_drive", "power_cable", "mousepad", "laptop", "hardware_overview", "word_icon", "powerpoint_icon", "excel_icon", "paint_icon", "scratch_icon", "browser_icon", "windows_icon", "folder_icon", "software_overview".
+5. ƯU TIÊN CÁC CÂU HỎI CÓ HÌNH ẢNH MINH HỌA TRỰC QUAN ĐI KÈM & QUY TẮC LOẠI TRỪ LẪN NHAU TUYỆT ĐỐI GIỮA CÂU HỎI VÀ ĐÁP ÁN:
+   - HÃY ƯU TIÊN TỐI ĐA (từ 85% đến 100% số câu hỏi trong bộ đề) có hình ảnh minh họa trực quan đi kèm để học sinh hứng thú quan sát và dễ hiểu bài học.
+   - NGUYÊN TẮC LOẠI TRỪ LẪN NHAU TUYỆT ĐỐI (CHỈ HIỂN THỊ HÌNH ẢNH Ở 1 TRONG 2 VỊ TRÍ):
+     + Chế độ 1 ("visualDisplayMode": "question_image") — CÂU HỎI ĐÃ THỂ HIỆN HÌNH ẢNH THÌ ĐÁP ÁN KHÔNG THỂ HIỆN HÌNH ẢNH:
+       * Khi câu hỏi có hình ảnh minh họa ("visualKey" khác rỗng), thì cả 4 đáp án A, B, C, D BẮT BUỘC CHỈ LÀ VĂN BẢN THUẦN TÚY ("optionVisuals": [], tuyệt đối không chèn icon/emoji hay mã hình ảnh vào đáp án).
+     + Chế độ 2 ("visualDisplayMode": "options_image") — ĐÁP ÁN ĐÃ THỂ HIỆN HÌNH ẢNH THÌ CÂU HỎI KHÔNG THỂ HIỆN HÌNH ẢNH:
+       * Khi câu hỏi yêu cầu học sinh chọn 1 trong 4 biểu tượng/thiết bị/đối tượng trực quan ở 4 đáp án, thì "optionVisuals" BẮT BUỘC có đủ 4 mã hình ảnh KHÁC NHAU cho 4 đáp án A, B, C, D; đồng thời CÂU HỎI BẮT BUỘC CHỈ LÀ VĂN BẢN THUẦN TÚY ("visualKey": "", "visualData": "", tuyệt đối không chèn hình ảnh hay emoji vào câu hỏi).
+   - Danh mục mã hình ảnh trực quan chuẩn ("visualKey" / "optionVisuals") bám sát các bài học:
+     * Môn Kỹ năng số:
+       - Bản đồ số & Đánh giá địa điểm Google Maps: "google_maps_pin" (bản đồ số / ghim địa điểm), "star_rating_review" (xếp hạng nhiều sao 4.8★ / địa điểm uy tín), "low_star_rating" (đánh giá thấp 1-2 sao / cần cân nhắc), "user_review_comment" (bình luận, nhận xét của người dùng), "location_photo_gallery" (hình ảnh/video thực tế của địa điểm), "route_directions" (chỉ đường, lộ trình, khoảng cách di chuyển), "opening_hours_info" (giờ mở cửa, số điện thoại, địa chỉ chi tiết).
+       - Lịch trình, Nhóm trực tuyến, Biểu đồ, Sơ đồ tư duy, Lập trình, AI & An toàn số: "travel_itinerary" (lịch trình du lịch), "online_team_meeting" (tổ chức nhóm trực tuyến), "team_chat_message" (giao tiếp/thảo luận nhóm lịch sự), "shared_task_board" (bảng phân công nhiệm vụ nhóm), "data_chart_report" (báo cáo số liệu bằng biểu đồ cột), "pie_chart_data" (biểu đồ tròn/tỉ lệ), "mind_map_diagram" (sơ đồ tư duy), "motion_code_block" (lập trình nhân vật ScratchJr / khối lệnh), "digital_footprint" (dấu chân kỹ thuật số), "ai_image_generator" (sáng tạo hình ảnh với AI), "search_engine", "cloud_storage", "digital_citizenship", "strong_password", "shield_antivirus", "phishing_warning", "ergonomic_posture".
+     * Môn Tin học: "cpu_tower", "monitor", "mouse", "keyboard", "speaker", "printer", "headphones", "usb_drive", "hard_drive", "power_cable", "mousepad", "laptop", "hardware_overview", "keyboard_typing_hands", "file_document_tree", "multimedia_video_audio", "network_wifi_router", "word_icon", "powerpoint_icon", "excel_icon", "paint_icon", "scratch_icon", "browser_icon", "windows_icon", "folder_icon", "software_overview".
      * Môn Công nghệ: "flower_pot", "plant_flower", "cactus_succulent", "bonsai_tree", "soil_substrate", "garden_trowel", "garden_fork", "watering_can", "pruning_shears", "garden_gloves", "seed_sprout", "sunlight_care", "fertilizer_bag", "desk_lamp", "electric_fan", "television_set", "radio_set", "refrigerator", "telephone_emergency", "traffic_sign_stop", "paper_pinwheel", "wrench_screwdriver", "solar_wind_model".
-     * Môn Trí tuệ nhân tạo: "ai_robot", "neural_brain", "face_recognition", "voice_assistant", "smart_home_iot", "self_driving_car", "chatbot_prompt".`;
+     * Môn Trí tuệ nhân tạo: "ai_robot", "neural_brain", "face_recognition", "voice_assistant", "smart_home_iot", "self_driving_car", "chatbot_prompt", "ai_image_generator", "machine_learning_data", "smart_translator".`;
 
     const promptText = `Thông tin bài học cần tạo bộ câu hỏi trắc nghiệm chuẩn xác 100%:
 - Tên bài học yêu cầu: "${lessonTitle}"${
@@ -358,9 +493,12 @@ Hãy đọc kỹ toàn bộ các trang hình ảnh và văn bản của bài h�
 1. "lessonTitle": Tên đầy đủ, chính xác của bài học viết IN HOA${
       resolvedLessonTitleFromToc ? ` (Bắt buộc là "${resolvedLessonTitleFromToc}")` : ''
     }.
-2. "questions": Đúng ${questionCount} câu hỏi trắc nghiệm KHÁC NHAU HOÀN TOÀN (không trùng lặp nội dung), bám sát 100% nội dung bài học "${
+2. "questions": Đúng ${questionCount} câu hỏi trắc nghiệm KHÁC NHAU HOÀN TOÀN (không trùng lặp nội dung), bám sát 100% kiến thức trọng tâm của bài học "${
       resolvedLessonTitleFromToc || lessonTitle
-    }" trong tài liệu, có đúng ${targetAdvancedCount} câu hỏi nâng cao ("isAdvanced": true, "difficulty": "nang_cao"), và trong "options" TUYỆT ĐỐI KHÔNG ghi kèm chữ cái "A.", "B.", "C.", "D." ở đầu đáp án.`;
+    }":
+   - TUYỆT ĐỐI KHÔNG có câu hỏi đánh đố hoặc hỏi vị trí bố cục văn bản (không hỏi gạch đầu hàng thứ mấy, mục số mấy, dòng thứ mấy...).
+   - ƯU TIÊN TỐI ĐA các câu hỏi có hình ảnh minh họa trực quan đi kèm ("visualDisplayMode": "question_image" hoặc "options_image") và đảm bảo nguyên tắc loại trừ lẫn nhau tuyệt đối: Câu hỏi đã có hình ảnh thì đáp án không có hình ảnh ("optionVisuals": []) và ngược lại đáp án đã có hình ảnh thì câu hỏi không có hình ảnh ("visualKey": "", "visualData": "").
+   - Có đúng ${targetAdvancedCount} câu hỏi nâng cao ("isAdvanced": true, "difficulty": "nang_cao"), và trong "options" TUYỆT ĐỐI KHÔNG ghi kèm chữ cái "A.", "B.", "C.", "D." ở đầu đáp án.`;
 
     const responseSchema = {
       type: Type.OBJECT,

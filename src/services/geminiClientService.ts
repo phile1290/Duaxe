@@ -2,6 +2,7 @@ import { Question } from '../types';
 import {
   resolveVisualDisplayMode,
   getUniformOptionVisuals,
+  detectSemanticTopicKey,
 } from '../components/ClassroomGame/QuestionVisualIllustration';
 import {
   preparePdfLessonForGemini,
@@ -219,15 +220,78 @@ export function normalizeQuestionFingerprint(text: string): string {
     .trim();
 }
 
+export function stripDecorativeEmojis(text: string): string {
+  return String(text || '')
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Loại bỏ các cụm từ đánh đố dựa trên vị trí trình bày/bố cục hình thức của sách giáo khoa
+ * (ví dụ: hỏi gạch đầu hàng thứ mấy, mục số mấy, dòng thứ mấy, đoạn thứ mấy...)
+ * và chuyển hóa thành câu hỏi kiến thức trực diện, độc lập, dễ hiểu.
+ */
+export function sanitizePedagogicalQuestionStem(
+  rawQuestion: string,
+  options: string[],
+  correctIndex: number,
+  explanation: string
+): string {
+  let q = String(rawQuestion || '')
+    .normalize('NFC')
+    .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)-]?\s*/i, '')
+    .replace(/^\[(?:vận dụng\s*)?nâng cao\]\s*/i, '')
+    .trim();
+  if (!q) return '';
+
+  // 1. Loại bỏ các cụm tham chiếu vị trí/bố cục hình thức ở đầu câu hỏi
+  q = q
+    .replace(
+      /^(?:theo|dựa\s+vào|căn\s+cứ\s+vào|ở|trong|tại)\s+(?:gạch\s+đầu\s+(?:hàng|dòng)|dấu\s+gạch\s+ngang|chấm\s+tròn|ý|dòng|đoạn|khổ|mục|nội\s+dung|phần|bảng|hộp\s+thông\s+tin)\s*(?:số|thứ)?\s*(?:\d+|[ivx]+|một|hai|ba|bốn|năm|sáu|nhất|nhì|tư|đầu\s+tiên|cuối\s+cùng)(?:\s+(?:của|trong|thuộc)\s+(?:nội\s+dung|mục|phần|bài\s+học|hoạt\s+động|trang)\s*(?:số|thứ)?\s*(?:\d+|[a-z]|[ivx]+|một|hai|ba|bốn|năm)?)?\s*[,.:;-]?\s*/i,
+      ''
+    )
+    .replace(
+      /^(?:theo|trong|ở)\s+(?:nội\s+dung|mục|phần|hoạt\s+động)\s*(?:số|thứ)?\s*(?:\d+|[a-z]|[ivx]+|một|hai|ba|bốn|năm)(?:\s*,\s*(?:gạch\s+đầu\s+(?:hàng|dòng)|ý|dòng|đoạn)\s*(?:số|thứ)?\s*(?:\d+|một|hai|ba|bốn|năm|nhất|nhì|tư))?\s*[,.:;-]?\s*/i,
+      ''
+    )
+    .trim();
+
+  // 2. Nếu bản thân câu hỏi hỏi đánh đố vị trí bố cục (hỏi gạch đầu hàng/mục/dòng thứ mấy nói về vấn đề gì)
+  const isLayoutMemorizationQuestion =
+    /(?:gạch\s*đầu\s*(?:hàng|dòng)|dấu\s*gạch\s*ngang|chấm\s*tròn|ý\s*thứ|dòng\s*thứ|đoạn\s*thứ|mục\s*số|nội\s*dung\s*(?:số|thứ))\s*(?:thứ\s*)?(?:\d+|một|hai|ba|bốn|năm|sáu|nhất|nhì|tư|đầu\s*tiên|cuối\s*cùng)\b.*(?:nói\s*về|đề\s*cập|trình\s*bày|cho\s*biết|nêu|nhắc\s*đến|hướng\s*dẫn|là\s*gì|vấn\s*đề\s*gì|nội\s*dung\s*gì)/i.test(
+      q
+    );
+
+  if (isLayoutMemorizationQuestion) {
+    const cleanExp = String(explanation || '')
+      .replace(
+        /^(?:theo|ở|trong)\s+(?:gạch\s+đầu\s+(?:hàng|dòng)|mục|nội\s+dung|phần)[^,.:;]*[,.:;-]\s*/i,
+        ''
+      )
+      .trim();
+    if (cleanExp && cleanExp.length > 20) {
+      q = 'Trong bài học, phát biểu nào dưới đây nêu đúng kiến thức và cách thực hiện chính xác nhất?';
+    } else if (Array.isArray(options) && options[correctIndex]) {
+      q = 'Phương án nào dưới đây thể hiện đúng nhất nội dung kiến thức trọng tâm trong bài học?';
+    }
+  }
+
+  if (q.length > 0) {
+    q = q.charAt(0).toUpperCase() + q.slice(1);
+  }
+  return q;
+}
+
 /**
  * Chuẩn hóa danh sách câu hỏi từ AI:
  * 1. Loại bỏ triệt để các câu hỏi có nội dung trùng lặp (cả trùng trực tiếp và trùng với bộ câu hỏi cũ nếu có).
- * 2. Đảm bảo có từ 1 đến 3 câu hỏi nâng cao (isAdvanced: true, difficulty: 'nang_cao') mang tính chiều sâu.
- * 3. Đảm bảo nguyên tắc hình ảnh minh họa chỉ hiển thị 1 trong 2 vị trí:
- *    - 'question_image': Hình ảnh ở câu hỏi -> 4 đáp án A, B, C, D là văn bản.
- *    - 'options_image': Hình ảnh ở 4 đáp án -> Câu hỏi là văn bản.
- *    - 'text_only': Câu hỏi lý thuyết thuần văn bản.
- * 4. Loại bỏ tiền tố A., B., C., D. thừa trong nội dung 4 đáp án.
+ * 2. Loại bỏ các câu hỏi đánh đố vị trí bố cục văn bản (gạch đầu hàng thứ mấy, mục số mấy...).
+ * 3. Đảm bảo có từ 1 đến 3 câu hỏi nâng cao (isAdvanced: true, difficulty: 'nang_cao') mang tính chiều sâu.
+ * 4. Ưu tiên tối đa hình ảnh minh họa trực quan và đảm bảo nguyên tắc loại trừ lẫn nhau tuyệt đối (1 trong 2):
+ *    - 'question_image': Hình ảnh ở câu hỏi -> 4 đáp án A, B, C, D là văn bản thuần túy (không có hình).
+ *    - 'options_image': Hình ảnh ở 4 đáp án -> Câu hỏi là văn bản thuần túy (không có hình).
+ * 5. Loại bỏ tiền tố A., B., C., D. thừa trong nội dung 4 đáp án.
  */
 export function normalizeQuestionVisuals(
   questions: Question[],
@@ -276,47 +340,71 @@ export function normalizeQuestionVisuals(
 
     const rawQText = String(q.question || `Câu hỏi ${idx + 1}`).normalize('NFC').trim();
     const isAdvFromText = /\[(?:vận dụng\s*)?nâng cao\]/i.test(rawQText);
-    const cleanQuestionText = rawQText
-      .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)-]?\s*/i, '')
-      .replace(/^\[(?:vận dụng\s*)?nâng cao\]\s*/i, '')
+    const validCorrectIndex =
+      typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
+        ? q.correctIndex
+        : 0;
+    const cleanExplanation = String(
+      q.explanation || 'Chúc mừng em đã trả lời chính xác kiến thức trọng tâm của bài học!'
+    )
+      .normalize('NFC')
       .trim();
+
+    const cleanQuestionText = sanitizePedagogicalQuestionStem(
+      rawQText,
+      cleanOptions,
+      validCorrectIndex,
+      cleanExplanation
+    );
 
     const isAdvanced = Boolean(
       q.isAdvanced || q.difficulty === 'nang_cao' || isAdvFromText
     );
 
+    // Tự động suy luận mã hình ảnh trực quan (visualKey) nếu câu hỏi chưa gắn visualKey nhưng nội dung khớp chủ đề
+    const detectedTopicKey =
+      detectSemanticTopicKey(cleanQuestionText, q.visualKey) ||
+      detectSemanticTopicKey(cleanOptions[validCorrectIndex] || '', q.visualKey) ||
+      detectSemanticTopicKey(cleanExplanation, q.visualKey);
+
     const draft: Question = {
       ...q,
       id: q.id || `q-${Date.now()}-${idx + 1}`,
-      question: cleanQuestionText,
+      question: cleanQuestionText || rawQText,
       options: cleanOptions,
-      correctIndex:
-        typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
-          ? q.correctIndex
-          : 0,
-      explanation: String(
-        q.explanation || 'Chúc mừng em đã trả lời chính xác kiến thức trọng tâm của bài học!'
-      ).trim(),
+      correctIndex: validCorrectIndex,
+      explanation: cleanExplanation,
       difficulty: isAdvanced ? 'nang_cao' : 'co_ban',
       isAdvanced,
       points: isAdvanced ? 15 : q.points || 10,
+      visualKey: q.visualKey || detectedTopicKey || undefined,
     };
 
     const resolvedMode = resolveVisualDisplayMode(draft);
 
     if (resolvedMode === 'question_image') {
+      // Câu hỏi đã thể hiện hình ảnh -> 4 Đáp án TUYỆT ĐỐI KHÔNG thể hiện hình ảnh hay emoji
+      const textOnlyOptions = cleanOptions.map(
+        (opt) => stripDecorativeEmojis(opt) || opt
+      );
       return {
         ...draft,
+        options: textOnlyOptions,
         visualDisplayMode: 'question_image' as const,
+        visualKey: draft.visualKey || detectedTopicKey || '',
         optionVisuals: [],
         optionSvgs: [],
       };
     }
 
     if (resolvedMode === 'options_image') {
+      // 4 Đáp án đã thể hiện hình ảnh -> Câu hỏi TUYỆT ĐỐI KHÔNG thể hiện hình ảnh hay emoji
       const uniformVisuals = getUniformOptionVisuals(draft) || cleanOptions;
+      const textOnlyQuestion =
+        stripDecorativeEmojis(draft.question) || draft.question;
       return {
         ...draft,
+        question: textOnlyQuestion,
         visualDisplayMode: 'options_image' as const,
         visualData: '',
         visualKey: '',

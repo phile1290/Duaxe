@@ -6,7 +6,11 @@ import {
   getUniformOptionVisuals,
   resolveVisualDisplayMode,
 } from './QuestionVisualIllustration';
-import { stripOptionPrefix } from '../../services/geminiClientService';
+import {
+   stripOptionPrefix,
+  stripDecorativeEmojis,
+  sanitizePedagogicalQuestionStem,
+} from '../../services/geminiClientService';
 import { sound } from '../../services/soundService';
 import { Timer, Flame, Clock, Shuffle, Volume2, Play, PauseCircle } from 'lucide-react';
 
@@ -43,11 +47,32 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
   const [isSpeakingText, setIsSpeakingText] = useState(false);
   const [speechRate, setSpeechRate] = useState<number>(() => sound.getSpeechRate());
 
-  // Đảm bảo loại bỏ 100% nhãn A., B., C., D. thừa bên trong văn bản đáp án
+  const visualMode = resolveVisualDisplayMode(question);
+  const uniformOptionVisuals =
+    visualMode === 'options_image' ? getUniformOptionVisuals(question) : null;
+  // Loại trừ lẫn nhau tuyệt đối: Câu hỏi có hình thì đáp án không có hình, và ngược lại
+  const showQuestionImage = visualMode === 'question_image' && !uniformOptionVisuals;
+
+  // Đảm bảo loại bỏ 100% nhãn A., B., C., D. thừa và loại bỏ emoji trang trí ở đáp án khi câu hỏi đã có hình ảnh
   const cleanOptions = React.useMemo(
-    () => (question.options || []).map((opt) => stripOptionPrefix(opt)),
-    [question.options]
+    () =>
+      (question.options || []).map((opt) => {
+        const stripped = stripOptionPrefix(opt);
+        return showQuestionImage ? stripDecorativeEmojis(stripped) || stripped : stripped;
+      }),
+    [question.options, showQuestionImage]
   );
+
+  const displayQuestionText = React.useMemo(() => {
+    const sanitized = sanitizePedagogicalQuestionStem(
+      question.question,
+      cleanOptions,
+      question.correctIndex ?? 0,
+      question.explanation || ''
+    );
+    const baseText = sanitized || question.question;
+    return uniformOptionVisuals ? stripDecorativeEmojis(baseText) || baseText : baseText;
+  }, [question.question, cleanOptions, question.correctIndex, question.explanation, uniformOptionVisuals]);
 
   const handleChangeSpeechRate = (newRate: number) => {
     sound.unlockAudio();
@@ -216,10 +241,6 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
   const currentHook = activeRacer?.hookLevel ?? Math.round((activeRacer?.progress || 0) / 10);
   const currentCorrect = activeRacer?.correctCount ?? 0;
   const currentTotalSec = activeRacer?.totalTimeSec ?? 0;
-  const visualMode = resolveVisualDisplayMode(question);
-  const showQuestionImage = visualMode === 'question_image';
-  const uniformOptionVisuals =
-    visualMode === 'options_image' ? getUniformOptionVisuals(question) : null;
 
   return (
     <div className="w-full h-full bg-slate-900/95 border-2 border-amber-400/85 rounded-2xl shadow-2xl backdrop-blur-md p-3 sm:p-4 select-none flex flex-col justify-between overflow-y-auto gap-2.5">
@@ -460,7 +481,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
               handleStartQuestion();
               return;
             }
-            sound.speakVietnameseText(`Câu hỏi số ${questionNumber}: ${question.question}`, {
+            sound.speakVietnameseText(`Câu hỏi số ${questionNumber}: ${displayQuestionText}`, {
               interrupt: true,
               onStart: () => setIsSpeakingText(true),
               onEnd: () => setIsSpeakingText(false),
@@ -469,10 +490,10 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
           title="Bấm vào văn bản câu hỏi để nghe máy đọc câu hỏi"
           className="text-base sm:text-lg xl:text-xl font-black text-white leading-snug break-words cursor-pointer hover:text-amber-200 transition-colors"
         >
-          {question.question}
+          {displayQuestionText}
         </h2>
 
-        {showQuestionImage && (
+        {showQuestionImage && !uniformOptionVisuals && (
           <div className="pt-1">
             <QuestionVisualIllustration question={question} index={questionNumber} compact />
           </div>
@@ -482,7 +503,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
       {/* 3. Các Đáp Án A, B, C, D Đặt Dọc Từ Trên Xuống Ở Cột Trái 1/3 */}
       <div
         className={`flex-1 flex flex-col justify-between ${
-          uniformOptionVisuals ? 'grid grid-cols-2 gap-2' : 'gap-2 sm:gap-2.5'
+          !showQuestionImage && uniformOptionVisuals ? 'grid grid-cols-2 gap-2' : 'gap-2 sm:gap-2.5'
         }`}
       >
         {cleanOptions.map((cleanOpt, idx) => {
@@ -503,14 +524,14 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
                 !isQuestionStarted ? 'opacity-80 ring-1 ring-white/20' : ''
               }`}
             >
-              {uniformOptionVisuals && (
+              {!showQuestionImage && uniformOptionVisuals && (
                 <OptionVisualIllustration
                   optionText={cleanOpt}
                   visualSpec={uniformOptionVisuals[idx]}
                   optionSvg={question.optionSvgs?.[idx]}
                   optionIndex={idx}
                   visualType={question.visualType}
-                  questionText={question.question}
+                  questionText={displayQuestionText}
                 />
               )}
 

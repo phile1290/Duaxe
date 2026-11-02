@@ -1680,18 +1680,52 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                     </div>
 
                     {showSavedPreview && (
-                      <div className="mt-2 pt-2 border-t border-emerald-500/30 max-h-48 overflow-y-auto space-y-2 pr-1">
-                        {detectedSavedQuiz.questions.map((q, idx) => (
-                          <div key={idx} className="bg-slate-900/90 p-2.5 rounded-xl text-[10px] text-slate-300 space-y-1.5">
-                            <span className="font-bold text-amber-300 block">
-                              Câu {idx + 1}: {q.question}
-                            </span>
-                            <QuestionVisualIllustration question={q} index={idx + 1} compact />
-                            <span className="block text-emerald-400 font-bold">
-                              ✓ Đáp án đúng: {String.fromCharCode(65 + (q.correctIndex ?? 0))}. {stripOptionPrefix(q.options[q.correctIndex] || '')}
-                            </span>
-                          </div>
-                        ))}
+                      <div className="mt-2 pt-2 border-t border-emerald-500/30 max-h-56 overflow-y-auto space-y-2 pr-1">
+                        {detectedSavedQuiz.questions.map((q, idx) => {
+                          const qMode = resolveVisualDisplayMode(q);
+                          const uniformOpts =
+                            qMode === 'options_image' ? getUniformOptionVisuals(q) : null;
+                          const showQImg = qMode === 'question_image' && !uniformOpts;
+                          return (
+                            <div
+                              key={idx}
+                              className="bg-slate-900/90 p-2.5 rounded-xl text-[10px] text-slate-300 space-y-1.5"
+                            >
+                              <span className="font-bold text-amber-300 block">
+                                Câu {idx + 1}: {q.question}
+                              </span>
+                              {showQImg && (
+                                <QuestionVisualIllustration question={q} index={idx + 1} compact />
+                              )}
+                              {!showQImg && uniformOpts && (
+                                <div className="grid grid-cols-2 gap-1.5 pt-1">
+                                  {q.options.map((opt, oIdx) => (
+                                    <div
+                                      key={oIdx}
+                                      className="p-1.5 rounded-lg bg-slate-950/70 border border-slate-800 flex flex-col gap-1"
+                                    >
+                                      <OptionVisualIllustration
+                                        optionText={stripOptionPrefix(opt)}
+                                        visualSpec={uniformOpts[oIdx]}
+                                        optionSvg={q.optionSvgs?.[oIdx]}
+                                        optionIndex={oIdx}
+                                        visualType={q.visualType}
+                                        questionText={q.question}
+                                      />
+                                      <span className="text-[10px] font-bold text-slate-200">
+                                        {String.fromCharCode(65 + oIdx)}. {stripOptionPrefix(opt)}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              <span className="block text-emerald-400 font-bold">
+                                ✓ Đáp án đúng: {String.fromCharCode(65 + (q.correctIndex ?? 0))}.{' '}
+                                {stripOptionPrefix(q.options[q.correctIndex] || '')}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>

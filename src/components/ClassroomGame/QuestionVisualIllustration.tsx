@@ -50,6 +50,10 @@ export type SemanticTopicKey =
   | 'mousepad'
   | 'laptop'
   | 'hardware_overview'
+  | 'keyboard_typing_hands'
+  | 'file_document_tree'
+  | 'multimedia_video_audio'
+  | 'network_wifi_router'
   // Tin học - Phần mềm & Biểu tượng
   | 'word_icon'
   | 'powerpoint_icon'
@@ -88,11 +92,21 @@ export type SemanticTopicKey =
   // Kỹ năng số - Bản đồ số, đánh giá địa điểm, lịch trình, làm việc nhóm, biểu đồ, sơ đồ tư duy & an toàn mạng
   | 'google_maps_pin'
   | 'star_rating_review'
+  | 'low_star_rating'
+  | 'user_review_comment'
+  | 'location_photo_gallery'
+  | 'route_directions'
+  | 'opening_hours_info'
   | 'travel_itinerary'
   | 'online_team_meeting'
+  | 'team_chat_message'
+  | 'shared_task_board'
   | 'data_chart_report'
+  | 'pie_chart_data'
   | 'mind_map_diagram'
   | 'digital_footprint'
+  | 'motion_code_block'
+  | 'ai_image_generator'
   | 'strong_password'
   | 'shield_antivirus'
   | 'phishing_warning'
@@ -108,6 +122,8 @@ export type SemanticTopicKey =
   | 'smart_home_iot'
   | 'self_driving_car'
   | 'chatbot_prompt'
+  | 'machine_learning_data'
+  | 'smart_translator'
   // Toán học - Hình học
   | 'shape_triangle'
   | 'shape_right_triangle'
@@ -145,10 +161,14 @@ export type SemanticTopicKey =
  * Nhận diện chính xác chủ đề hình vẽ SVG chuyên biệt từ văn bản câu hỏi/đáp án
  */
 export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): SemanticTopicKey | null {
-  const combined = `${rawText || ''} ${fallbackKey || ''}`.toLowerCase().trim();
+  const normFallback = String(fallbackKey || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[\s-]+/g, '_');
+  const combined = `${rawText || ''} ${normFallback}`.toLowerCase().trim();
   if (!combined) return null;
 
-  // 0. Nếu fallbackKey trùng khớp trực tiếp
+  // 0. Nếu fallbackKey trùng khớp trực tiếp hoặc qua alias chuẩn
   const directKeys: SemanticTopicKey[] = [
     'cpu_tower',
     'monitor',
@@ -163,6 +183,10 @@ export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): S
     'mousepad',
     'laptop',
     'hardware_overview',
+    'keyboard_typing_hands',
+    'file_document_tree',
+    'multimedia_video_audio',
+    'network_wifi_router',
     'word_icon',
     'powerpoint_icon',
     'excel_icon',
@@ -197,11 +221,21 @@ export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): S
     'solar_wind_model',
     'google_maps_pin',
     'star_rating_review',
+    'low_star_rating',
+    'user_review_comment',
+    'location_photo_gallery',
+    'route_directions',
+    'opening_hours_info',
     'travel_itinerary',
     'online_team_meeting',
+    'team_chat_message',
+    'shared_task_board',
     'data_chart_report',
+    'pie_chart_data',
     'mind_map_diagram',
     'digital_footprint',
+    'motion_code_block',
+    'ai_image_generator',
     'strong_password',
     'shield_antivirus',
     'phishing_warning',
@@ -216,6 +250,8 @@ export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): S
     'smart_home_iot',
     'self_driving_car',
     'chatbot_prompt',
+    'machine_learning_data',
+    'smart_translator',
     'shape_triangle',
     'shape_right_triangle',
     'shape_square',
@@ -247,7 +283,10 @@ export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): S
     'organ_lungs',
   ];
   for (const k of directKeys) {
-    if (fallbackKey === k || hasWholeWord(combined, k)) return k;
+    if (normFallback === k) return k;
+  }
+  for (const k of directKeys) {
+    if (hasWholeWord(combined, k)) return k;
   }
 
   // 1. MÔN CÔNG NGHỆ: Trồng hoa, cây cảnh trong chậu, dụng cụ làm vườn, thiết bị gia đình, mô hình kỹ thuật
@@ -564,7 +603,6 @@ export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): S
     hasAnyWholeWord(combined, [
       'bộ não nhân tạo',
       'mạng nơ-ron',
-      'học máy',
       'trí tuệ nhân tạo ai',
     ])
   ) {
@@ -572,54 +610,195 @@ export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): S
   }
   if (
     hasAnyWholeWord(combined, [
-      'google maps',
-      'bản đồ số',
-      'tìm kiếm địa điểm',
-      'khám phá địa điểm',
-      'chỉ đường',
-      'vị trí địa điểm',
-      'ghim bản đồ',
+      'sáng tạo hình ảnh với ai',
+      'vẽ tranh bằng ai',
+      'tạo hình ảnh bằng ai',
+      'tạo ảnh ai',
+      'hình ảnh do ai tạo',
     ])
   ) {
-    return 'google_maps_pin';
+    return 'ai_image_generator';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'dịch thuật ai',
+      'dịch ngôn ngữ',
+      'google dịch',
+      'máy dịch thông minh',
+    ])
+  ) {
+    return 'smart_translator';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'dữ liệu huấn luyện',
+      'học từ dữ liệu',
+      'máy học',
+      'machine learning',
+    ])
+  ) {
+    return 'machine_learning_data';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'bộ não nhân tạo',
+      'mạng nơ-ron',
+      'học máy',
+      'trí tuệ nhân tạo ai',
+    ])
+  ) {
+    return 'neural_brain';
+  }
+  // Ưu tiên kiểm tra các khía cạnh cụ thể trên Google Maps (hình ảnh thực tế, bình luận, giờ mở cửa, chỉ đường, đánh giá sao thấp/cao) trước từ khóa chung "google maps"
+  if (
+    hasAnyWholeWord(combined, [
+      '1 sao',
+      '2 sao',
+      'ít sao',
+      'số sao thấp',
+      'chất lượng kém',
+      'đánh giá thấp',
+      'không hài lòng',
+    ])
+  ) {
+    return 'low_star_rating';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'nhận xét của người dùng',
+      'bình luận của khách hàng',
+      'ý kiến đánh giá',
+      'đọc nhận xét',
+      'viết nhận xét',
+      'bình luận đánh giá',
+      'lời nhận xét',
+      'phản hồi của khách',
+    ])
+  ) {
+    return 'user_review_comment';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'hình ảnh thực tế',
+      'ảnh chụp thực tế',
+      'video thực tế',
+      'xem ảnh địa điểm',
+      'hình ảnh địa điểm',
+      'ảnh do người dùng đăng',
+    ])
+  ) {
+    return 'location_photo_gallery';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'giờ mở cửa',
+      'giờ đóng cửa',
+      'thời gian hoạt động',
+      'số điện thoại liên hệ',
+      'thông tin chi tiết của địa điểm',
+    ])
+  ) {
+    return 'opening_hours_info';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'chỉ đường',
+      'tìm đường đi',
+      'lộ trình di chuyển',
+      'quãng đường',
+      'khoảng cách di chuyển',
+      'tuyến đường',
+    ])
+  ) {
+    return 'route_directions';
   }
   if (
     hasAnyWholeWord(combined, [
       'đánh giá chất lượng địa điểm',
       'xếp hạng sao',
       'số sao đánh giá',
-      'nhận xét của người dùng',
-      'bình luận đánh giá',
+      'số sao trung bình',
+      'biểu tượng ngôi sao',
       '5 sao',
       '4.8 sao',
+      '4.5 sao',
+      'nhiều sao',
+      'đánh giá địa điểm',
+      'chất lượng địa điểm',
     ])
   ) {
     return 'star_rating_review';
   }
   if (
     hasAnyWholeWord(combined, [
+      'google maps',
+      'bản đồ số',
+      'tìm kiếm địa điểm',
+      'khám phá địa điểm',
+      'vị trí địa điểm',
+      'ghim bản đồ',
+      'bản đồ trực tuyến',
+    ])
+  ) {
+    return 'google_maps_pin';
+  }
+  if (
+    hasAnyWholeWord(combined, [
       'lịch trình du lịch',
       'xây dựng lịch trình',
       'kế hoạch chuyến đi',
+      'sắp xếp chuyến đi',
     ])
   ) {
     return 'travel_itinerary';
   }
   if (
     hasAnyWholeWord(combined, [
-      'nhóm trực tuyến',
+      'phân công nhiệm vụ',
+      'bảng công việc',
+      'chia sẻ nhiệm vụ',
+      'giao việc trong nhóm',
+    ])
+  ) {
+    return 'shared_task_board';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'nhắn tin nhóm',
+      'thảo luận nhóm trực tuyến',
       'giao tiếp nhóm trực tuyến',
+      'tin nhắn nhóm',
+      'lời nói lịch sự khi thảo luận',
+    ])
+  ) {
+    return 'team_chat_message';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'nhóm trực tuyến',
       'tổ chức nhóm trực tuyến',
       'họp trực tuyến',
+      'phòng họp trực tuyến',
     ])
   ) {
     return 'online_team_meeting';
   }
   if (
     hasAnyWholeWord(combined, [
+      'biểu đồ hình quạt',
+      'biểu đồ tròn',
+      'tỉ lệ phần trăm số liệu',
+    ])
+  ) {
+    return 'pie_chart_data';
+  }
+  if (
+    hasAnyWholeWord(combined, [
       'báo cáo số liệu bằng biểu đồ',
       'biểu đồ cột',
       'biểu đồ số liệu',
+      'lập biểu đồ',
+      'bảng số liệu',
     ])
   ) {
     return 'data_chart_report';
@@ -628,15 +807,30 @@ export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): S
     hasAnyWholeWord(combined, [
       'sơ đồ tư duy',
       'hệ thống kiến thức bằng sơ đồ tư duy',
+      'nhánh chính',
+      'nhánh phụ',
+      'chủ đề trung tâm',
     ])
   ) {
     return 'mind_map_diagram';
   }
   if (
     hasAnyWholeWord(combined, [
+      'khối lệnh chuyển động',
+      'khối lệnh lập trình',
+      'kéo thả khối lệnh',
+      'lập trình nhân vật',
+      'scratchjr',
+    ])
+  ) {
+    return 'motion_code_block';
+  }
+  if (
+    hasAnyWholeWord(combined, [
       'dấu chân kĩ thuật số',
       'dấu chân kỹ thuật số',
       'dấu vết trên mạng',
+      'lịch sử hoạt động trên mạng',
     ])
   ) {
     return 'digital_footprint';
@@ -685,6 +879,7 @@ export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): S
       'máy tìm kiếm',
       'từ khóa tìm kiếm',
       'ô tìm kiếm',
+      'nhập từ khóa',
     ])
   ) {
     return 'search_engine';
@@ -706,6 +901,44 @@ export function detectSemanticTopicKey(rawText: string, fallbackKey?: string): S
     ])
   ) {
     return 'ergonomic_posture';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'hàng phím cơ sở',
+      'gõ bàn phím bằng 10 ngón',
+      'đặt tay trên bàn phím',
+      'hai phím có gai f và j',
+    ])
+  ) {
+    return 'keyboard_typing_hands';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'cây thư mục',
+      'thư mục mẹ',
+      'thư mục con',
+      'sắp xếp tệp và thư mục',
+    ])
+  ) {
+    return 'file_document_tree';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'đa phương tiện',
+      'tệp âm thanh và video',
+      'xem video và nghe nhạc',
+    ])
+  ) {
+    return 'multimedia_video_audio';
+  }
+  if (
+    hasAnyWholeWord(combined, [
+      'mạng wi-fi',
+      'bộ phát sóng wifi',
+      'kết nối mạng internet',
+    ])
+  ) {
+    return 'network_wifi_router';
   }
 
   // 3. TIN HỌC: Phần mềm & Biểu tượng ứng dụng (Ưu tiên kiểm tra tên phần mềm cụ thể trước)
@@ -949,31 +1182,87 @@ export function detectConcreteObjectIcon(text: string): { icon: string; color: s
 }
 
 /**
- * Kiểm tra xem một phương án trả lời có phải là đối tượng trực quan cụ thể để vẽ thành hình ảnh đáp án hay không
+ * Trả về định danh hình ảnh duy nhất của một phương án trả lời (nếu phương án đó có thể biểu diễn bằng hình ảnh trực quan).
+ * Đảm bảo khi hiển thị hình ảnh ở 4 đáp án ('options_image'), cả 4 đáp án đều có hình ảnh thực sự và khác biệt nhau!
  */
-function isOptionVisuallyRepresentable(optText: string, visualSpec?: string, optionSvg?: string): boolean {
-  if (optionSvg && optionSvg.includes('<svg')) return true;
-  const combined = `${optText || ''} ${visualSpec || ''}`.trim();
-  if (!combined) return false;
+export function getOptionVisualSignature(
+  optText: string,
+  visualSpec?: string,
+  optionSvg?: string,
+  visualType?: Question['visualType']
+): string | null {
+  if (optionSvg && optionSvg.trim().startsWith('<svg') && optionSvg.trim().endsWith('</svg>')) {
+    return `svg_raw:${optionSvg.trim().slice(0, 80)}`;
+  }
 
-  // Nếu câu trả lời là một mệnh đề định nghĩa dài (> 55 ký tự) thì nó là đáp án VĂN BẢN, không phải đáp án hình ảnh
-  if (optText.trim().length > 55) return false;
+  const cleanOpt = String(optText || '').trim();
+  const cleanSpec = String(visualSpec || '').trim();
+  const combined = `${cleanOpt} ${cleanSpec}`.trim();
+  if (!combined) return null;
 
-  if (detectSemanticTopicKey(optText, visualSpec)) return true;
-  if (detectConcreteObjectIcon(combined)) return true;
+  // Nếu không có mã visualSpec riêng mà nội dung đáp án là mệnh đề giải thích dài (> 58 ký tự) thì đây là đáp án văn bản
+  if (!cleanSpec && cleanOpt.length > 58) return null;
 
-  return false;
+  const topicKey = detectSemanticTopicKey(cleanOpt, cleanSpec);
+  if (topicKey) {
+    return `topic:${topicKey}`;
+  }
+
+  const clockMatch = cleanOpt.match(/(\d{1,2})\s*(?:giờ|:)\s*(\d{1,2})?/i);
+  if (visualType === 'clock' && clockMatch) {
+    return `clock:${clockMatch[1]}:${clockMatch[2] || '0'}`;
+  }
+
+  const concrete = detectConcreteObjectIcon(combined);
+  if (concrete) {
+    const numMatch = cleanOpt.match(/\d+/);
+    return `obj:${concrete.icon}:${numMatch ? numMatch[0] : '1'}`;
+  }
+
+  const emojiMatches = Array.from(
+    cleanSpec.matchAll(/(\p{Emoji_Presentation}|\p{Extended_Pictographic})/gu)
+  ).map((m) => m[0]);
+  if (emojiMatches.length > 0) {
+    return `emoji:${emojiMatches[0]}`;
+  }
+
+  return null;
+}
+
+/**
+ * Kiểm tra xem cả 4 phương án A, B, C, D có đều sở hữu hình ảnh minh họa trực quan và phân biệt rõ ràng với nhau hay không
+ */
+export function areAllFourOptionsVisuallyDistinct(question: Question): boolean {
+  const options = question.options || [];
+  if (options.length !== 4) return false;
+
+  const signatures = options.map((opt, idx) =>
+    getOptionVisualSignature(
+      opt,
+      question.optionVisuals?.[idx],
+      question.optionSvgs?.[idx],
+      question.visualType
+    )
+  );
+
+  if (signatures.some((sig) => !sig)) return false;
+
+  const uniqueSignatures = new Set(signatures);
+  // Bắt buộc tối thiểu 3/4 phương án phải có hình vẽ khác nhau để học sinh nhìn hình phân biệt được các đáp án
+  return uniqueSignatures.size >= 3;
 }
 
 /**
  * Kiểm tra xem bản thân câu hỏi có thực sự sở hữu một hình ảnh minh họa chính xác, trực quan hay không.
- * Nếu câu hỏi không cần hình ảnh hoặc không có hình ảnh chính xác tương ứng thì trả về false
- * để hệ thống hiển thị văn bản thuần túy, tuyệt đối không gắn hình ảnh gượng ép hoặc sai lệch.
  */
 export function hasAccurateQuestionVisual(question: Question): boolean {
   const qText = (question.question || '').trim();
   const rawVisualData = (question.visualData || '').trim();
-  const combinedQuestionContext = `${qText} ${rawVisualData} ${question.visualKey || ''}`;
+  const correctOpt =
+    Array.isArray(question.options) && typeof question.correctIndex === 'number'
+      ? question.options[question.correctIndex] || ''
+      : '';
+  const combinedQuestionContext = `${qText} ${rawVisualData} ${question.visualKey || ''} ${correctOpt}`;
 
   if (
     question.questionSvg &&
@@ -989,10 +1278,12 @@ export function hasAccurateQuestionVisual(question: Question): boolean {
     return true;
   }
 
-  // 2. Chủ đề SVG chuyên biệt (Tin học, Hình học, Dấu câu, Cơ quan Khoa học...)
+  // 2. Chủ đề SVG chuyên biệt (Tin học, Kỹ năng số, Công nghệ, AI, Hình học, Dấu câu, Cơ quan Khoa học...)
   if (
     detectSemanticTopicKey(qText, question.visualKey) ||
-    detectSemanticTopicKey(rawVisualData, question.visualKey)
+    detectSemanticTopicKey(rawVisualData, question.visualKey) ||
+    detectSemanticTopicKey(correctOpt, question.visualKey) ||
+    detectSemanticTopicKey(question.explanation || '', question.visualKey)
   ) {
     return true;
   }
@@ -1031,28 +1322,29 @@ export function hasAccurateQuestionVisual(question: Question): boolean {
 }
 
 /**
- * NGUYÊN TẮC VÀ QUY TẮC BẮT BUỘC:
- * 1. Khi câu hỏi hiển thị hình ảnh ('question_image') -> Đáp án A, B, C, D BẮT BUỘC là VĂN BẢN (không có hình ở đáp án).
- * 2. Khi đáp án A, B, C, D là các hình ảnh ('options_image') -> Câu hỏi BẮT BUỘC là VĂN BẢN (không có hình ở câu hỏi).
- * 3. Không bắt buộc câu hỏi nào cũng phải có hình ảnh: Câu hỏi nào cần hình ảnh thì hiển thị hình ảnh chính xác tuyệt đối;
- *    câu hỏi lý thuyết/khái niệm không cần hình ảnh thì hiển thị văn bản ('text_only'), tuyệt đối không hiển thị hình sai lệch.
+ * NGUYÊN TẮC ƯU TIÊN HÌNH ẢNH TRỰC QUAN & LOẠI TRỪ LẪN NHAU TUYỆT ĐỐI GIỮA CÂU HỎI VÀ ĐÁP ÁN:
+ * 1. Ưu tiên tối đa các câu hỏi có hình ảnh minh họa trực quan đi kèm ('question_image' hoặc 'options_image').
+ * 2. Khi câu hỏi đã thể hiện hình ảnh ('question_image') -> Đáp án A, B, C, D TUYỆT ĐỐI KHÔNG thể hiện hình ảnh (chỉ hiển thị văn bản).
+ * 3. Khi đáp án A, B, C, D đã thể hiện hình ảnh ('options_image') -> Câu hỏi TUYỆT ĐỐI KHÔNG thể hiện hình ảnh (chỉ hiển thị văn bản).
  */
 export function resolveVisualDisplayMode(question: Question): VisualDisplayMode {
   const qText = (question.question || '').toLowerCase().trim();
   const options = question.options || [];
 
   // 1. Các câu hỏi mà bản thân đề bài yêu cầu quan sát hình ảnh trong câu hỏi:
-  // Ví dụ: "Biểu tượng trong hình ảnh là của phần mềm gì?", "Quan sát hình bên...", "Đồng hồ chỉ mấy giờ...", phép tính toán học
   const isExplicitlyAskingAboutQuestionImage =
     hasAnyWholeWord(qText, [
       'trong hình ảnh',
       'trong hình bên',
       'hình bên',
+      'hình bên dưới',
+      'hình dưới đây',
       'hình trên',
       'quan sát hình',
       'nhìn hình',
       'biểu tượng trong hình',
       'hình ảnh dưới đây là của',
+      'hình ảnh bên dưới',
       'đồng hồ chỉ mấy giờ',
       'đồng hồ bên',
     ]) ||
@@ -1061,64 +1353,48 @@ export function resolveVisualDisplayMode(question: Question): VisualDisplayMode 
     /\d+\s*[+\-×x*:÷/]\s*(?:\d+|\?)/.test(qText);
 
   const hasValidQVisual = hasAccurateQuestionVisual(question);
+  const fourDistinctOptionVisuals = areAllFourOptionsVisuallyDistinct(question);
 
   if (isExplicitlyAskingAboutQuestionImage && hasValidQVisual) {
     return 'question_image';
   }
 
-  // 2. Kiểm tra xem cả 4 đáp án A, B, C, D có phải là 4 đối tượng hình ảnh trực quan (ví dụ: Thân máy, Màn hình, Chuột, PowerPoint; hoặc 4 hình học)
-  const allOptionsHaveConcreteVisuals =
-    options.length === 4 &&
-    options.every((opt, idx) =>
-      isOptionVisuallyRepresentable(opt, question.optionVisuals?.[idx], question.optionSvgs?.[idx])
-    );
+  // 2. Nếu câu hỏi được chỉ định 'options_image' và cả 4 đáp án A, B, C, D đều có hình ảnh trực quan phân biệt rõ ràng
+  if (question.visualDisplayMode === 'options_image' && fourDistinctOptionVisuals) {
+    return 'options_image';
+  }
 
-  // Kiểm tra các câu hỏi dạng "Trong các đáp án dưới đây đâu là...", "Hình nào dưới đây...", "Thiết bị nào dưới đây..."
+  // 3. Nếu câu hỏi hỏi chọn đối tượng trực quan trong 4 đáp án và cả 4 đáp án là 4 hình ảnh ngắn gọn, khác biệt nhau
   const isAskingToPickVisualOption = hasAnyWholeWord(qText, [
     'trong các đáp án dưới đây',
     'hình nào dưới đây',
-    'đâu là',
-    'thiết bị nào',
-    'bộ phận nào',
-    'biểu tượng nào',
-    'con vật nào',
-    'đồ vật nào',
-    'loại quả nào',
+    'đâu là biểu tượng',
+    'thiết bị nào dưới đây',
+    'bộ phận nào dưới đây',
+    'biểu tượng nào dưới đây',
+    'dụng cụ nào dưới đây',
   ]);
 
-  if (question.visualDisplayMode === 'options_image' && allOptionsHaveConcreteVisuals) {
-    return 'options_image';
-  }
-
-  if (isAskingToPickVisualOption && allOptionsHaveConcreteVisuals) {
-    return 'options_image';
-  }
-
-  // 3. Nếu câu hỏi được đánh dấu là thuần văn bản ('text_only') và không bắt buộc quan sát hình
-  if (question.visualDisplayMode === 'text_only' || question.visualType === 'none') {
-    return 'text_only';
-  }
-
-  // 4. Nếu câu hỏi có hình ảnh minh họa chính xác (và không phải dạng chọn 4 hình đáp án)
-  if (question.visualDisplayMode === 'question_image' && hasValidQVisual) {
-    return 'question_image';
-  }
-
-  // 5. Nếu cả 4 phương án đều là các thực thể hình ảnh ngắn gọn rõ ràng (VD: 4 thiết bị phần cứng/phần mềm, 4 hình học)
   if (
-    allOptionsHaveConcreteVisuals &&
-    options.every((o) => o.trim().length <= 32) &&
-    !detectSemanticTopicKey(question.visualData || '', question.visualKey)
+    isAskingToPickVisualOption &&
+    fourDistinctOptionVisuals &&
+    options.every((o) => o.trim().length <= 36) &&
+    question.visualDisplayMode !== 'question_image'
   ) {
     return 'options_image';
   }
 
-  // 6. Nếu câu hỏi có hình minh họa chính xác thì hiển thị hình ở câu hỏi ('question_image')
+  // 4. Ưu tiên hiển thị hình ảnh ở câu hỏi ('question_image') khi câu hỏi có hình ảnh minh họa chính xác
   if (hasValidQVisual) {
     return 'question_image';
   }
 
-  // 7. Nếu câu hỏi không cần hình ảnh hoặc không có hình ảnh chính xác tương ứng -> Hiển thị văn bản thuần túy ('text_only')
+  // 5. Nếu câu hỏi chưa có hình riêng nhưng cả 4 phương án A, B, C, D đều có hình ảnh trực quan khác biệt -> Hiển thị ở 4 đáp án ('options_image')
+  if (fourDistinctOptionVisuals) {
+    return 'options_image';
+  }
+
+  // 6. Trường hợp còn lại mới hiển thị văn bản thuần túy ('text_only')
   return 'text_only';
 }
 
@@ -2448,6 +2724,233 @@ export const CustomTopicSvgRenderer: React.FC<{
           </text>
         </svg>
       );
+
+    case 'low_star_rating':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Đánh giá chất lượng thấp (1 - 2 sao) cần cân nhắc trên Google Maps */}
+          <rect x="16" y="20" width="128" height="80" rx="14" fill="#1e293b" stroke="#f43f5e" strokeWidth="3" />
+          {[36, 58, 80, 102, 124].map((cx, i) => (
+            <polygon
+              key={i}
+              points={`${cx},36 ${cx + 3.5},43 ${cx + 11},44 ${cx + 5.5},49 ${cx + 7},57 ${cx},53 ${cx - 7},57 ${cx - 5.5},49 ${cx - 11},44 ${cx - 3.5},43`}
+              fill={i < 2 ? '#facc15' : '#334155'}
+              stroke={i < 2 ? '#fef08a' : '#64748b'}
+              strokeWidth="1.2"
+            />
+          ))}
+          <rect x="30" y="68" width="60" height="8" rx="4" fill="#f43f5e" />
+          <rect x="30" y="82" width="88" height="7" rx="3.5" fill="#64748b" />
+        </svg>
+      );
+
+    case 'user_review_comment':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Ý kiến nhận xét, bình luận đánh giá của khách hàng */}
+          <rect x="20" y="16" width="120" height="72" rx="14" fill="#1e293b" stroke="#38bdf8" strokeWidth="3" />
+          <polygon points="48,88 36,106 68,88" fill="#1e293b" stroke="#38bdf8" strokeWidth="3" />
+          <circle cx="42" cy="42" r="12" fill="#0284c7" stroke="#bae6fd" strokeWidth="2" />
+          <circle cx="42" cy="39" r="4" fill="#ffffff" />
+          <path d="M35 49 C35 44, 49 44, 49 49" fill="#ffffff" />
+          <line x1="64" y1="36" x2="122" y2="36" stroke="#fde047" strokeWidth="5" strokeLinecap="round" />
+          <line x1="64" y1="50" x2="116" y2="50" stroke="#e2e8f0" strokeWidth="4" strokeLinecap="round" />
+          <line x1="64" y1="64" x2="98" y2="64" stroke="#94a3b8" strokeWidth="4" strokeLinecap="round" />
+          <circle cx="120" cy="68" r="10" fill="#22c55e" />
+          <polyline points="115,68 119,72 126,64" fill="none" stroke="#ffffff" strokeWidth="2.5" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'location_photo_gallery':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Hình ảnh & video thực tế của địa điểm trên Google Maps */}
+          <rect x="22" y="18" width="116" height="84" rx="12" fill="#0f172a" stroke="#38bdf8" strokeWidth="3" />
+          <rect x="30" y="26" width="62" height="68" rx="6" fill="#0284c7" />
+          <circle cx="46" cy="42" r="7" fill="#fde047" />
+          <polygon points="30,84 52,58 72,76 82,66 92,84 92,94 30,94" fill="#22c55e" />
+          <rect x="98" y="26" width="32" height="31" rx="5" fill="#7c3aed" stroke="#c4b5fd" strokeWidth="1.5" />
+          <polygon points="110,36 110,48 121,42" fill="#ffffff" />
+          <rect x="98" y="63" width="32" height="31" rx="5" fill="#f59e0b" stroke="#fde68a" strokeWidth="1.5" />
+        </svg>
+      );
+
+    case 'route_directions':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Chỉ đường & lộ trình di chuyển từ A đến B trên bản đồ số */}
+          <rect x="18" y="16" width="124" height="88" rx="12" fill="#0f172a" stroke="#38bdf8" strokeWidth="3" />
+          <path
+            d="M38 84 C38 52, 82 68, 82 42 C82 28, 114 32, 120 32"
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="6"
+            strokeDasharray="7 5"
+            strokeLinecap="round"
+          />
+          <circle cx="38" cy="84" r="9" fill="#22c55e" stroke="#ffffff" strokeWidth="2.5" />
+          <circle cx="120" cy="32" r="10" fill="#ef4444" stroke="#ffffff" strokeWidth="2.5" />
+        </svg>
+      );
+
+    case 'opening_hours_info':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Thông tin giờ mở cửa, địa chỉ và liên hệ của địa điểm */}
+          <rect x="20" y="18" width="120" height="84" rx="12" fill="#1e293b" stroke="#34d399" strokeWidth="3" />
+          <circle cx="52" cy="60" r="22" fill="#0f172a" stroke="#fde047" strokeWidth="3" />
+          <polyline points="52,46 52,60 62,66" fill="none" stroke="#fde047" strokeWidth="3" strokeLinecap="round" />
+          <rect x="84" y="38" width="42" height="12" rx="6" fill="#22c55e" />
+          <line x1="84" y1="62" x2="124" y2="62" stroke="#e2e8f0" strokeWidth="4" strokeLinecap="round" />
+          <line x1="84" y1="76" x2="114" y2="76" stroke="#94a3b8" strokeWidth="4" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'team_chat_message':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Tin nhắn thảo luận nhóm trực tuyến văn minh, hiệu quả */}
+          <rect x="20" y="20" width="84" height="40" rx="12" fill="#0284c7" stroke="#bae6fd" strokeWidth="2.5" />
+          <line x1="34" y1="35" x2="88" y2="35" stroke="#ffffff" strokeWidth="4" strokeLinecap="round" />
+          <line x1="34" y1="47" x2="72" y2="47" stroke="#bae6fd" strokeWidth="4" strokeLinecap="round" />
+          <rect x="56" y="64" width="84" height="40" rx="12" fill="#16a34a" stroke="#bbf7d0" strokeWidth="2.5" />
+          <line x1="70" y1="79" x2="124" y2="79" stroke="#ffffff" strokeWidth="4" strokeLinecap="round" />
+          <line x1="70" y1="91" x2="108" y2="91" stroke="#bbf7d0" strokeWidth="4" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'shared_task_board':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Bảng phân công nhiệm vụ làm việc nhóm trực tuyến */}
+          <rect x="20" y="16" width="120" height="88" rx="12" fill="#1e293b" stroke="#fbbf24" strokeWidth="3" />
+          <rect x="30" y="30" width="30" height="62" rx="6" fill="#0f172a" stroke="#38bdf8" strokeWidth="2" />
+          <rect x="65" y="30" width="30" height="62" rx="6" fill="#0f172a" stroke="#facc15" strokeWidth="2" />
+          <rect x="100" y="30" width="30" height="62" rx="6" fill="#0f172a" stroke="#22c55e" strokeWidth="2" />
+          <rect x="35" y="38" width="20" height="12" rx="3" fill="#38bdf8" />
+          <rect x="70" y="38" width="20" height="12" rx="3" fill="#facc15" />
+          <rect x="105" y="38" width="20" height="12" rx="3" fill="#22c55e" />
+          <rect x="105" y="56" width="20" height="12" rx="3" fill="#22c55e" />
+        </svg>
+      );
+
+    case 'pie_chart_data':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Biểu đồ tròn & thống kê số liệu */}
+          <circle cx="62" cy="60" r="36" fill="#0284c7" stroke="#bae6fd" strokeWidth="2.5" />
+          <path d="M62 60 L62 24 A36 36 0 0 1 98 60 Z" fill="#facc15" stroke="#fef08a" strokeWidth="2" />
+          <path d="M62 60 L98 60 A36 36 0 0 1 78 92 Z" fill="#22c55e" stroke="#bbf7d0" strokeWidth="2" />
+          <rect x="110" y="34" width="30" height="8" rx="4" fill="#facc15" />
+          <rect x="110" y="54" width="30" height="8" rx="4" fill="#22c55e" />
+          <rect x="110" y="74" width="30" height="8" rx="4" fill="#38bdf8" />
+        </svg>
+      );
+
+    case 'motion_code_block':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Khối lệnh lắp ghép lập trình nhân vật ScratchJr */}
+          <rect x="20" y="36" width="38" height="44" rx="8" fill="#eab308" stroke="#fef08a" strokeWidth="2.5" />
+          <polygon points="34,48 34,68 48,58" fill="#22c55e" />
+          <rect x="60" y="36" width="40" height="44" rx="8" fill="#2563eb" stroke="#93c5fd" strokeWidth="2.5" />
+          <path d="M68 58 H90 M82 50 L90 58 L82 66" fill="none" stroke="#ffffff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+          <rect x="102" y="36" width="38" height="44" rx="8" fill="#9333ea" stroke="#e9d5ff" strokeWidth="2.5" />
+          <circle cx="121" cy="58" r="9" fill="#fde047" />
+        </svg>
+      );
+
+    case 'ai_image_generator':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Sáng tạo hình ảnh bằng Trí tuệ nhân tạo AI */}
+          <rect x="24" y="16" width="112" height="88" rx="14" fill="#1e1b4b" stroke="#c084fc" strokeWidth="3" />
+          <circle cx="54" cy="44" r="10" fill="#facc15" />
+          <path d="M26 88 L60 54 L88 78 L110 60 L134 88 Z" fill="#a855f7" opacity="0.8" />
+          <circle cx="116" cy="34" r="4" fill="#fde047" />
+          <path d="M106 44 L126 24" stroke="#fde047" strokeWidth="3.5" strokeLinecap="round" />
+        </svg>
+      );
+
+    case 'machine_learning_data':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Máy học từ dữ liệu mẫu (Machine Learning) */}
+          <rect x="20" y="26" width="36" height="68" rx="6" fill="#0284c7" stroke="#bae6fd" strokeWidth="2.5" />
+          <line x1="28" y1="42" x2="48" y2="42" stroke="#ffffff" strokeWidth="3.5" strokeLinecap="round" />
+          <line x1="28" y1="58" x2="48" y2="58" stroke="#ffffff" strokeWidth="3.5" strokeLinecap="round" />
+          <line x1="28" y1="74" x2="48" y2="74" stroke="#ffffff" strokeWidth="3.5" strokeLinecap="round" />
+          <path d="M64 60 H92 M84 52 L92 60 L84 68" fill="none" stroke="#fde047" strokeWidth="4" strokeLinecap="round" />
+          <circle cx="120" cy="60" r="24" fill="#7c3aed" stroke="#e9d5ff" strokeWidth="3" />
+          <text x="120" y="66" textAnchor="middle" fill="#ffffff" fontSize="16" fontWeight="900">
+            AI
+          </text>
+        </svg>
+      );
+
+    case 'smart_translator':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Ứng dụng AI dịch thuật đa ngôn ngữ */}
+          <rect x="22" y="22" width="58" height="48" rx="10" fill="#0284c7" stroke="#bae6fd" strokeWidth="2.5" />
+          <text x="51" y="53" textAnchor="middle" fill="#ffffff" fontSize="22" fontWeight="900">
+            A
+          </text>
+          <rect x="80" y="50" width="58" height="48" rx="10" fill="#16a34a" stroke="#bbf7d0" strokeWidth="2.5" />
+          <text x="109" y="81" textAnchor="middle" fill="#ffffff" fontSize="20" fontWeight="900">
+            Á/文
+          </text>
+        </svg>
+      );
+
+    case 'keyboard_typing_hands':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Hàng phím cơ sở F, J và đặt tay gõ bàn phím */}
+          <rect x="16" y="24" width="128" height="56" rx="8" fill="#1e293b" stroke="#cbd5e1" strokeWidth="3" />
+          <rect x="44" y="42" width="26" height="22" rx="4" fill="#f59e0b" stroke="#fef08a" strokeWidth="2" />
+          <text x="57" y="58" textAnchor="middle" fill="#0f172a" fontSize="14" fontWeight="900">
+            F _
+          </text>
+          <rect x="90" y="42" width="26" height="22" rx="4" fill="#38bdf8" stroke="#bae6fd" strokeWidth="2" />
+          <text x="103" y="58" textAnchor="middle" fill="#0f172a" fontSize="14" fontWeight="900">
+            J _
+          </text>
+          <path d="M44 104 C44 84, 70 84, 70 104" fill="#fbbf24" stroke="#fef08a" strokeWidth="2.5" />
+          <path d="M90 104 C90 84, 116 84, 116 104" fill="#38bdf8" stroke="#bae6fd" strokeWidth="2.5" />
+        </svg>
+      );
+
+    case 'file_document_tree':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Sơ đồ cây thư mục và tệp tin */}
+          <rect x="24" y="20" width="42" height="28" rx="5" fill="#facc15" stroke="#fef08a" strokeWidth="2" />
+          <path d="M45 48 V92 H76 M45 64 H76" fill="none" stroke="#94a3b8" strokeWidth="3.5" strokeLinecap="round" />
+          <rect x="76" y="50" width="54" height="24" rx="5" fill="#eab308" stroke="#fef08a" strokeWidth="2" />
+          <rect x="76" y="80" width="54" height="24" rx="5" fill="#38bdf8" stroke="#bae6fd" strokeWidth="2" />
+        </svg>
+      );
+
+    case 'multimedia_video_audio':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Đa phương tiện: Video, Hình ảnh, Âm thanh */}
+          <rect x="24" y="22" width="112" height="76" rx="12" fill="#1e293b" stroke="#f43f5e" strokeWidth="3" />
+          <circle cx="80" cy="60" r="20" fill="#f43f5e" />
+          <polygon points="75,50 75,70 91,60" fill="#ffffff" />
+        </svg>
+      );
+
+    case 'network_wifi_router':
+      return (
+        <svg viewBox="0 0 160 120" className={className}>
+          {/* Sóng mạng Wi-Fi & kết nối Internet */}
+          <path d="M36 48 A60 60 0 0 1 124 48" fill="none" stroke="#38bdf8" strokeWidth="6" strokeLinecap="round" />
+          <path d="M52 66 A38 38 0 0 1 108 66" fill="none" stroke="#4ade80" strokeWidth="6" strokeLinecap="round" />
+          <circle cx="80" cy="86" r="9" fill="#facc15" />
+        </svg>
+      );
   }
 };
 
@@ -2474,7 +2977,7 @@ export const OptionVisualIllustration: React.FC<OptionVisualIllustrationProps> =
     );
   }
 
-  // 1. Kiểm tra trong thư viện Vector SVG chuyên biệt (Tin học, Toán Hình học, Dấu câu, Cơ quan Khoa học...)
+  // 1. Kiểm tra trong thư viện Vector SVG chuyên biệt (Tin học, Kỹ năng số, Công nghệ, AI, Hình học, Dấu câu, Cơ quan Khoa học...)
   const topicKey = detectSemanticTopicKey(optionText, visualSpec);
   if (topicKey) {
     return (
@@ -2577,14 +3080,7 @@ export const OptionVisualIllustration: React.FC<OptionVisualIllustrationProps> =
     );
   }
 
-  // 5. Fallback thẻ trực quan rõ ràng
-  return (
-    <div className="w-full h-24 sm:h-28 rounded-xl bg-slate-950/85 border border-white/25 flex items-center justify-center p-2 overflow-hidden shadow-inner">
-      <span className="text-base sm:text-lg font-black text-amber-300 text-center line-clamp-2 px-2">
-        {optionText}
-      </span>
-    </div>
-  );
+  return null;
 };
 
 /**
@@ -2698,7 +3194,8 @@ export const QuestionVisualIllustration: React.FC<QuestionVisualIllustrationProp
   const semanticTopic =
     detectSemanticTopicKey(qText, question.visualKey) ||
     detectSemanticTopicKey(rawVisualData, question.visualKey) ||
-    detectSemanticTopicKey(correctOpt, question.visualKey);
+    detectSemanticTopicKey(correctOpt, question.visualKey) ||
+    detectSemanticTopicKey(question.explanation || '', question.visualKey);
 
   if (semanticTopic) {
     return (

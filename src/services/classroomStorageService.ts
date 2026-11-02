@@ -1,4 +1,9 @@
 import { GameMode, Question, QuizSet, SubjectType, WeeklyScoreRecord } from '../types';
+import {
+  normalizeQuestionVisuals,
+  sanitizePedagogicalQuestionStem,
+  stripDecorativeEmojis,
+} from './geminiClientService';
 
 export function stripStoredOptionPrefix(rawOption: string): string {
   let text = String(rawOption || '').normalize('NFC').trim();
@@ -17,18 +22,32 @@ export function stripStoredOptionPrefix(rawOption: string): string {
 }
 
 export function sanitizeStoredQuestions(questions?: Question[]): Question[] {
-  if (!Array.isArray(questions)) return [];
-  return questions.map((q) => ({
-    ...q,
-    question: String(q?.question || '')
-      .normalize('NFC')
-      .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)-]?\s*/i, '')
-      .trim(),
-    options: Array.isArray(q?.options)
+  if (!Array.isArray(questions) || questions.length === 0) return [];
+  const preCleaned = questions.map((q) => {
+    const cleanOpts = Array.isArray(q?.options)
       ? q.options.map((opt) => stripStoredOptionPrefix(String(opt ?? '')))
-      : [],
-    explanation: String(q?.explanation || '').normalize('NFC').trim(),
-  }));
+      : [];
+    const correctIdx =
+      typeof q?.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
+        ? q.correctIndex
+        : 0;
+    const cleanExp = String(q?.explanation || '').normalize('NFC').trim();
+    const cleanQ = sanitizePedagogicalQuestionStem(
+      String(q?.question || ''),
+      cleanOpts,
+      correctIdx,
+      cleanExp
+    );
+    return {
+      ...q,
+      question: cleanQ,
+      options: cleanOpts.map((opt) =>
+        q?.visualDisplayMode === 'options_image' ? opt : stripDecorativeEmojis(opt) || opt
+      ),
+      explanation: cleanExp,
+    };
+  });
+  return normalizeQuestionVisuals(preCleaned);
 }
 
 export const ALLOWED_SUBJECTS = [
