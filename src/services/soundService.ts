@@ -6,6 +6,13 @@ export interface BilingualSpeechChunk {
   text: string;
 }
 
+export interface SpeechPlaybackStatus {
+  isPlaying: boolean;
+  isPaused: boolean;
+  activeSegmentIndex: number;
+  totalSegments: number;
+}
+
 class SoundSynthesizer {
   private ctx: AudioContext | null = null;
   private speechInputFilter: BiquadFilterNode | null = null;
@@ -23,6 +30,14 @@ class SoundSynthesizer {
   private cachedVoices: SpeechSynthesisVoice[] = [];
   private speechQueueTimer: number | null = null;
   private currentSpeechSessionId: number = 0;
+
+  // Trạng thái phát / tạm dừng / tiếp tục âm thanh giọng đọc
+  private isSpeechPlayingFlag: boolean = false;
+  private isSpeechPausedFlag: boolean = false;
+  private activeSpeechSegmentIndex: number = -1;
+  private totalSpeechSegments: number = 0;
+  private activePauseController: { pause: () => void; resume: () => void } | null = null;
+  private speechStatusListeners: Set<(status: SpeechPlaybackStatus) => void> = new Set();
 
   // Trạng thái âm thanh các chú vịt bơi dưới nước ngoài đời thực
   private isDuckSwimmingPlaying: boolean = false;
@@ -965,11 +980,76 @@ class SoundSynthesizer {
     } catch {}
   }
 
+  private notifySpeechStatus(): void {
+    const status: SpeechPlaybackStatus = {
+      isPlaying: this.isSpeechPlayingFlag,
+      isPaused: this.isSpeechPausedFlag,
+      activeSegmentIndex: this.activeSpeechSegmentIndex,
+      totalSegments: this.totalSpeechSegments,
+    };
+    this.speechStatusListeners.forEach((listener) => {
+      try {
+        listener(status);
+      } catch {}
+    });
+  }
+
+  public getSpeechStatus(): SpeechPlaybackStatus {
+    return {
+      isPlaying: this.isSpeechPlayingFlag,
+      isPaused: this.isSpeechPausedFlag,
+      activeSegmentIndex: this.activeSpeechSegmentIndex,
+      totalSegments: this.totalSpeechSegments,
+    };
+  }
+
+  public isSpeechPlaying(): boolean {
+    return this.isSpeechPlayingFlag;
+  }
+
+  public isSpeechPaused(): boolean {
+    return this.isSpeechPausedFlag;
+  }
+
+  public subscribeSpeechStatus(listener: (status: SpeechPlaybackStatus) => void): () => void {
+    this.speechStatusListeners.add(listener);
+    try {
+      listener(this.getSpeechStatus());
+    } catch {}
+    return () => {
+      this.speechStatusListeners.delete(listener);
+    };
+  }
+
   /**
-   * Dừng đọc văn bản hiện tại ngay lập tức
+   * TẠM DỪNG NGAY LẬP TỨC đoạn văn bản đang phát âm thanh (giữ nguyên vị trí đang đọc để khi bấm Tiếp tục sẽ đọc tiếp phần còn lại)
+   */
+  public pauseSpeech(): void {
+    if (this.activePauseController) {
+      this.activePauseController.pause();
+    }
+  }
+
+  /**
+   * TIẾP TỤC PHÁT ÂM THANH đoạn văn bản còn lại ngay từ vị trí đã tạm dừng
+   */
+  public resumeSpeech(): void {
+    if (this.activePauseController) {
+      this.activePauseController.resume();
+    }
+  }
+
+  /**
+   * Dừng đọc văn bản hiện tại ngay lập tức và xóa hàng đợi
    */
   public stopSpeech(): void {
     this.currentSpeechSessionId++;
+    this.activePauseController = null;
+    this.isSpeechPlayingFlag = false;
+    this.isSpeechPausedFlag = false;
+    this.activeSpeechSegmentIndex = -1;
+    this.totalSpeechSegments = 0;
+
     if (this.speechQueueTimer !== null) {
       clearTimeout(this.speechQueueTimer);
       this.speechQueueTimer = null;
@@ -996,6 +1076,7 @@ class SoundSynthesizer {
         window.speechSynthesis.cancel();
       }
     } catch {}
+    this.notifySpeechStatus();
   }
 
   /**
@@ -1026,7 +1107,7 @@ class SoundSynthesizer {
         if (this.activeHtmlAudio === audio) {
           this.activeHtmlAudio = null;
         }
-        if (sessionId === this.currentSpeechSessionId) {
+        if (sessionId === this.currentSpeechSessionId && !this.isSpeechPausedFlag) {
           onDone();
         }
       };
@@ -1034,7 +1115,7 @@ class SoundSynthesizer {
         if (this.activeHtmlAudio === audio) {
           this.activeHtmlAudio = null;
         }
-        if (sessionId === this.currentSpeechSessionId) {
+        if (sessionId === this.currentSpeechSessionId && !this.isSpeechPausedFlag) {
           onFallbackToSynthesis();
         }
       };
@@ -1043,7 +1124,7 @@ class SoundSynthesizer {
         if (this.activeHtmlAudio === audio) {
           this.activeHtmlAudio = null;
         }
-        if (sessionId === this.currentSpeechSessionId) {
+        if (sessionId === this.currentSpeechSessionId && !this.isSpeechPausedFlag) {
           onFallbackToSynthesis();
         }
       });
@@ -1091,12 +1172,12 @@ class SoundSynthesizer {
         }
       };
       utterance.onend = () => {
-        if (sessionId === this.currentSpeechSessionId) {
+        if (sessionId === this.currentSpeechSessionId && !this.isSpeechPausedFlag) {
           onDone();
         }
       };
       utterance.onerror = () => {
-        if (sessionId === this.currentSpeechSessionId) {
+        if (sessionId === this.currentSpeechSessionId && !this.isSpeechPausedFlag) {
           onDone();
         }
       };
@@ -1110,12 +1191,16 @@ class SoundSynthesizer {
   /**
    * Đọc tuần tự danh sách các mệnh đề với âm lượng TO RÕ RÀNG (khuếch đại 360% qua Web Audio GainNode + Vocal Presence EQ)
    * và phát âm chuẩn xác tuyệt đối cả Tiếng Việt (vi-VN) lẫn Tiếng Anh bản xứ (en-US).
+   * Hỗ trợ TẠM DỪNG NGAY LẬP TỨC (pauseSpeech) và TIẾP TỤC ĐỌC ĐOẠN CÒN LẠI (resumeSpeech) chính xác đến từng phần giây.
    */
   private speakSegmentsSequentially(
     segments: string[],
     options?: {
       onStart?: () => void;
+      onPause?: () => void;
+      onResume?: () => void;
       onEnd?: () => void;
+      onSegmentChange?: (segmentIndex: number) => void;
       interrupt?: boolean;
       pauseMsBetweenSegments?: number;
       rateOverride?: number;
@@ -1132,17 +1217,22 @@ class SoundSynthesizer {
 
     this.unlockAudio();
 
-    // Chuyển từng mệnh đề thành chuỗi các chunk song ngữ (vi / en) kèm thông tin có phải cuối mệnh đề không
-    const queue: Array<{ chunk: BilingualSpeechChunk; isEndOfSegment: boolean }> = [];
-    for (const seg of segments) {
+    // Chuyển từng mệnh đề thành chuỗi các chunk song ngữ (vi / en) kèm chỉ số segmentIndex
+    const queue: Array<{
+      chunk: BilingualSpeechChunk;
+      isEndOfSegment: boolean;
+      segmentIndex: number;
+    }> = [];
+    segments.forEach((seg, segIdx) => {
       const chunks = this.tokenizeBilingualSpeech(seg);
       chunks.forEach((ch, idx) => {
         queue.push({
           chunk: ch,
           isEndOfSegment: idx === chunks.length - 1,
+          segmentIndex: segIdx,
         });
       });
-    }
+    });
 
     if (queue.length === 0) {
       options?.onEnd?.();
@@ -1165,7 +1255,35 @@ class SoundSynthesizer {
     );
 
     let currentIndex = 0;
+    let executingIndex = 0;
     let hasTriggeredStart = false;
+    let isPausedSession = false;
+
+    // Theo dõi vị trí chính xác bên trong AudioBuffer đang phát để Tạm dừng & Tiếp tục mượt mà
+    let currentPlayingBuffer: AudioBuffer | null = null;
+    let currentSourceStartCtxTime = 0;
+    let currentSourceOffsetSec = 0;
+    let currentSourceRate = 1.0;
+    let pausedChunkOffsetSec = 0;
+    let pausedHtmlAudio: HTMLAudioElement | null = null;
+    let isUsingBrowserSynthesis = false;
+
+    this.isSpeechPlayingFlag = true;
+    this.isSpeechPausedFlag = false;
+    this.activeSpeechSegmentIndex = queue[0]?.segmentIndex ?? 0;
+    this.totalSpeechSegments = segments.length;
+    this.notifySpeechStatus();
+
+    const finishSessionCleanly = () => {
+      if (sessionId !== this.currentSpeechSessionId) return;
+      this.activePauseController = null;
+      this.isSpeechPlayingFlag = false;
+      this.isSpeechPausedFlag = false;
+      this.activeSpeechSegmentIndex = -1;
+      this.totalSpeechSegments = 0;
+      this.notifySpeechStatus();
+      options?.onEnd?.();
+    };
 
     const triggerStartOnce = () => {
       if (!hasTriggeredStart && sessionId === this.currentSpeechSessionId) {
@@ -1176,18 +1294,33 @@ class SoundSynthesizer {
 
     const speakNext = async () => {
       if (sessionId !== this.currentSpeechSessionId || this.isMuted) {
-        options?.onEnd?.();
+        finishSessionCleanly();
+        return;
+      }
+
+      if (isPausedSession) {
         return;
       }
 
       if (currentIndex >= queue.length) {
-        options?.onEnd?.();
+        finishSessionCleanly();
         return;
       }
 
-      const item = queue[currentIndex];
-      const bufferPromise = prefetchedPromises[currentIndex];
+      executingIndex = currentIndex;
+      const item = queue[executingIndex];
+      const bufferPromise = prefetchedPromises[executingIndex];
+      const resumeOffsetForThisChunk = pausedChunkOffsetSec;
+      pausedChunkOffsetSec = 0;
       currentIndex++;
+
+      if (this.activeSpeechSegmentIndex !== item.segmentIndex) {
+        this.activeSpeechSegmentIndex = item.segmentIndex;
+        options?.onSegmentChange?.(item.segmentIndex);
+        this.notifySpeechStatus();
+      } else {
+        options?.onSegmentChange?.(item.segmentIndex);
+      }
 
       const endsWithClausePunct = /[,:;–—]$/.test(item.chunk.text.trim());
       const nextPauseMs = item.isEndOfSegment
@@ -1197,17 +1330,25 @@ class SoundSynthesizer {
         : pauseBetweenInlineLangSwitch;
 
       const scheduleNext = () => {
-        if (sessionId !== this.currentSpeechSessionId) return;
+        if (sessionId !== this.currentSpeechSessionId || isPausedSession) return;
+        currentPlayingBuffer = null;
+        isUsingBrowserSynthesis = false;
         if (currentIndex < queue.length) {
           this.speechQueueTimer = window.setTimeout(speakNext, nextPauseMs);
         } else {
-          options?.onEnd?.();
+          finishSessionCleanly();
         }
       };
 
       const audioBuffer = await bufferPromise;
       if (sessionId !== this.currentSpeechSessionId || this.isMuted) {
-        options?.onEnd?.();
+        finishSessionCleanly();
+        return;
+      }
+      if (isPausedSession) {
+        // Nếu người dùng bấm Tạm dừng ngay trong lúc đang tải chunk này -> Lùi lại để khi bấm Tiếp tục sẽ phát chunk này
+        currentIndex = executingIndex;
+        pausedChunkOffsetSec = resumeOffsetForThisChunk;
         return;
       }
 
@@ -1217,14 +1358,29 @@ class SoundSynthesizer {
           if (ctx.state === 'suspended') {
             await ctx.resume().catch(() => {});
           }
+          if (isPausedSession || sessionId !== this.currentSpeechSessionId) {
+            currentIndex = executingIndex;
+            pausedChunkOffsetSec = resumeOffsetForThisChunk;
+            return;
+          }
+
+          const effectiveRate = this.getEffectivePlaybackRate(targetRate, item.chunk.lang);
+          const safeOffset = Math.max(
+            0,
+            Math.min(resumeOffsetForThisChunk, Math.max(0, audioBuffer.duration - 0.05))
+          );
+
           const source = ctx.createBufferSource();
           source.buffer = audioBuffer;
-          source.playbackRate.value = this.getEffectivePlaybackRate(
-            targetRate,
-            item.chunk.lang
-          );
+          source.playbackRate.value = effectiveRate;
           source.connect(this.getSpeechOutputNode(ctx));
           this.activeSpeechSource = source;
+
+          currentPlayingBuffer = audioBuffer;
+          currentSourceOffsetSec = safeOffset;
+          currentSourceRate = effectiveRate;
+          const startAt = ctx.currentTime + 0.02;
+          currentSourceStartCtxTime = startAt;
 
           triggerStartOnce();
 
@@ -1232,14 +1388,16 @@ class SoundSynthesizer {
             if (this.activeSpeechSource === source) {
               this.activeSpeechSource = null;
             }
-            scheduleNext();
+            if (!isPausedSession && sessionId === this.currentSpeechSessionId) {
+              scheduleNext();
+            }
           };
 
-          // Khởi chạy với độ trễ siêu nhỏ 20ms (0.02s) trên đồng hồ phần cứng để không bao giờ bị nuốt phụ âm đầu (như chữ "m" trong "màn hình")
-          source.start(ctx.currentTime + 0.02);
+          source.start(startAt, safeOffset);
           return;
         } catch {
           this.activeSpeechSource = null;
+          currentPlayingBuffer = null;
         }
       }
 
@@ -1251,6 +1409,7 @@ class SoundSynthesizer {
         triggerStartOnce,
         scheduleNext,
         () => {
+          isUsingBrowserSynthesis = true;
           this.speakChunkWithBrowserSynthesis(
             item.chunk,
             targetRate,
@@ -1262,7 +1421,84 @@ class SoundSynthesizer {
       );
     };
 
-    speakNext();
+    // Đăng ký bộ điều khiển Tạm dừng (Pause) & Tiếp tục (Resume) cho phiên đọc hiện tại
+    this.activePauseController = {
+      pause: () => {
+        if (sessionId !== this.currentSpeechSessionId || isPausedSession) return;
+        isPausedSession = true;
+        this.isSpeechPausedFlag = true;
+        this.isSpeechPlayingFlag = false;
+
+        // 1. Nếu đang trong khoảng nghỉ giữa 2 chunk -> Hủy timer ngay lập tức, giữ nguyên currentIndex
+        if (this.speechQueueTimer !== null) {
+          clearTimeout(this.speechQueueTimer);
+          this.speechQueueTimer = null;
+        }
+
+        // 2. Nếu đang phát qua Web Audio AudioBufferSourceNode -> Dừng ngay lập tức và lưu vị trí mili-giây hiện tại
+        if (this.activeSpeechSource && currentPlayingBuffer && ctx) {
+          const elapsedReal = Math.max(0, ctx.currentTime - currentSourceStartCtxTime);
+          const nextOffset = currentSourceOffsetSec + elapsedReal * currentSourceRate;
+          try {
+            this.activeSpeechSource.onended = null;
+            this.activeSpeechSource.stop();
+            this.activeSpeechSource.disconnect();
+          } catch {}
+          this.activeSpeechSource = null;
+
+          if (nextOffset < currentPlayingBuffer.duration - 0.06) {
+            pausedChunkOffsetSec = nextOffset;
+            currentIndex = executingIndex;
+          } else {
+            pausedChunkOffsetSec = 0;
+          }
+          currentPlayingBuffer = null;
+        } else if (this.activeHtmlAudio) {
+          // 3. Nếu đang phát qua HTML5 Audio -> Tạm dừng ngay tại vị trí hiện tại của thẻ Audio
+          try {
+            this.activeHtmlAudio.pause();
+            pausedHtmlAudio = this.activeHtmlAudio;
+          } catch {}
+        } else if (isUsingBrowserSynthesis) {
+          // 4. Nếu đang phát qua Browser SpeechSynthesis -> Ngắt ngay lập tức và lùi về chunk hiện tại để đọc tiếp khi bấm Tiếp tục
+          try {
+            if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+              window.speechSynthesis.cancel();
+            }
+          } catch {}
+          isUsingBrowserSynthesis = false;
+          pausedChunkOffsetSec = 0;
+          currentIndex = executingIndex;
+        }
+
+        options?.onPause?.();
+        this.notifySpeechStatus();
+      },
+      resume: () => {
+        if (sessionId !== this.currentSpeechSessionId || !isPausedSession) return;
+        this.unlockAudio();
+        isPausedSession = false;
+        this.isSpeechPausedFlag = false;
+        this.isSpeechPlayingFlag = true;
+        options?.onResume?.();
+        this.notifySpeechStatus();
+
+        if (pausedHtmlAudio) {
+          const audioToResume = pausedHtmlAudio;
+          pausedHtmlAudio = null;
+          this.activeHtmlAudio = audioToResume;
+          audioToResume.play().catch(() => {
+            this.activeHtmlAudio = null;
+            void speakNext();
+          });
+          return;
+        }
+
+        void speakNext();
+      },
+    };
+
+    void speakNext();
   }
 
   /**
@@ -1351,24 +1587,10 @@ class SoundSynthesizer {
   }
 
   /**
-   * Phát âm thanh TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC ở mức độ TRUNG BÌNH (đầy đủ 100% kiến thức, không bỏ sót bất kỳ kiến thức nào):
-   * 1. Đầu tiên là âm thanh TÊN BÀI HỌC ("Tên bài học: ...")
-   * 2. Tiếp theo là cụm tiêu đề "Nội dung tóm tắt bài học"
-   * 3. Tiếp theo là PHẦN NỘI DUNG CẦN TÓM TẮT (khái quát mục tiêu, đầy đủ tất cả các mục và kiến thức trọng tâm không bỏ sót ý nào, và ghi nhớ yêu cầu cần đạt)
+   * Xây dựng danh sách các phân đoạn văn bản chuẩn của phần Tóm tắt bài học để đồng bộ giữa hiển thị và phát âm thanh
    */
-  public speakLessonSummary(
-    summary: LessonSummaryData,
-    callbacks?: {
-      onStart?: () => void;
-      onEnd?: () => void;
-    }
-  ): void {
-    if (!summary) {
-      callbacks?.onEnd?.();
-      return;
-    }
-
-    this.playSpeechAttentionBell();
+  public buildLessonSummarySegments(summary: LessonSummaryData): string[] {
+    if (!summary) return [];
 
     const cleanTitle = repairTruncatedVietnameseText(
       String(summary.lessonTitle || 'Bài học').normalize('NFC').trim()
@@ -1410,11 +1632,42 @@ class SoundSynthesizer {
       segments.push(`Ghi nhớ trọng tâm và yêu cầu cần đạt: ${cleanTakeaway}`);
     }
 
+    return segments;
+  }
+
+  /**
+   * Phát âm thanh TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC ở mức độ TRUNG BÌNH (đầy đủ 100% kiến thức, không bỏ sót bất kỳ kiến thức nào):
+   * 1. Đầu tiên là âm thanh TÊN BÀI HỌC ("Tên bài học: ...")
+   * 2. Tiếp theo là cụm tiêu đề "Nội dung tóm tắt bài học"
+   * 3. Tiếp theo là PHẦN NỘI DUNG CẦN TÓM TẮT (khái quát mục tiêu, đầy đủ tất cả các mục và kiến thức trọng tâm không bỏ sót ý nào, và ghi nhớ yêu cầu cần đạt)
+   * Hỗ trợ đầy đủ Tạm dừng (pauseSpeech) và Tiếp tục (resumeSpeech).
+   */
+  public speakLessonSummary(
+    summary: LessonSummaryData,
+    callbacks?: {
+      onStart?: () => void;
+      onPause?: () => void;
+      onResume?: () => void;
+      onEnd?: () => void;
+      onSegmentChange?: (segmentIndex: number) => void;
+    }
+  ): void {
+    if (!summary) {
+      callbacks?.onEnd?.();
+      return;
+    }
+
+    this.playSpeechAttentionBell();
+    const segments = this.buildLessonSummarySegments(summary);
+
     this.speakSegmentsSequentially(segments, {
       interrupt: true,
       pauseMsBetweenSegments: 320,
       onStart: callbacks?.onStart,
+      onPause: callbacks?.onPause,
+      onResume: callbacks?.onResume,
       onEnd: callbacks?.onEnd,
+      onSegmentChange: callbacks?.onSegmentChange,
     });
   }
 

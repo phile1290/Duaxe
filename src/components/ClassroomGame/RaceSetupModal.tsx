@@ -40,6 +40,7 @@ import {
   getUniformOptionVisuals,
   resolveVisualDisplayMode,
 } from './QuestionVisualIllustration';
+import { LessonSummaryFullscreenModal } from './LessonSummaryFullscreenModal';
 import {
   Upload,
   Users,
@@ -63,12 +64,16 @@ import {
   Layers,
   Volume2,
   VolumeX,
+  Pause,
+  Play,
+  Maximize2,
 } from 'lucide-react';
 
 interface RaceSetupModalProps {
   isOpen: boolean;
   onClose: () => void;
   onStartGame: (config: RaceSetupConfig, questions: Question[]) => void;
+  onOpenFullscreenSummary?: (summary: LessonSummaryData) => void;
 }
 
 const DEFAULT_TEAM_PRESETS = [
@@ -94,6 +99,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
   isOpen,
   onClose,
   onStartGame,
+  onOpenFullscreenSummary,
 }) => {
   // Saved Grade Groups (Khối lớp)
   const [savedGradeGroups, setSavedGradeGroups] = useState<SavedGradeGroup[]>([]);
@@ -151,6 +157,8 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
   const [isSummarizingLesson, setIsSummarizingLesson] = useState<boolean>(false);
   const [summaryStatusMessage, setSummaryStatusMessage] = useState<string | null>(null);
   const [isSpeakingSummary, setIsSpeakingSummary] = useState<boolean>(false);
+  const [isPausedSummary, setIsPausedSummary] = useState<boolean>(false);
+  const [isSummaryFullscreenOpen, setIsSummaryFullscreenOpen] = useState<boolean>(false);
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -162,6 +170,14 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
   // Settings Modal state
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [hasApiKey, setHasApiKey] = useState<boolean>(false);
+
+  useEffect(() => {
+    const unsub = sound.subscribeSpeechStatus((st) => {
+      setIsSpeakingSummary(st.isPlaying);
+      setIsPausedSummary(st.isPaused);
+    });
+    return unsub;
+  }, []);
 
   const showToast = (text: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToastMessage({ type, text });
@@ -391,18 +407,68 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     }
   };
 
-  const handleToggleSpeakSummary = () => {
+  const handleStartSpeakSummary = () => {
     sound.unlockAudio();
     if (!lessonSummary) return;
-    if (isSpeakingSummary) {
-      sound.stopSpeech();
-      setIsSpeakingSummary(false);
+    sound.speakLessonSummary(lessonSummary, {
+      onStart: () => {
+        setIsSpeakingSummary(true);
+        setIsPausedSummary(false);
+      },
+      onPause: () => {
+        setIsSpeakingSummary(false);
+        setIsPausedSummary(true);
+      },
+      onResume: () => {
+        setIsSpeakingSummary(true);
+        setIsPausedSummary(false);
+      },
+      onEnd: () => {
+        setIsSpeakingSummary(false);
+        setIsPausedSummary(false);
+      },
+    });
+  };
+
+  const handlePauseSpeakSummary = () => {
+    sound.pauseSpeech();
+  };
+
+  const handleResumeSpeakSummary = () => {
+    sound.unlockAudio();
+    sound.resumeSpeech();
+  };
+
+  const handleStopSpeakSummary = () => {
+    sound.stopSpeech();
+    setIsSpeakingSummary(false);
+    setIsPausedSummary(false);
+  };
+
+  // Lưu & Bắt đầu hiển thị Tóm tắt bài học Toàn màn hình (giống như Lưu & Bắt đầu trò chơi)
+  const handleSaveAndStartFullscreenSummary = () => {
+    if (!lessonSummary) {
+      showToast('Chưa có nội dung tóm tắt bài học để lưu và hiển thị!', 'error');
       return;
     }
-    sound.speakLessonSummary(lessonSummary, {
-      onStart: () => setIsSpeakingSummary(true),
-      onEnd: () => setIsSpeakingSummary(false),
-    });
+    handleSaveLessonSummary();
+    sound.unlockAudio();
+    onOpenFullscreenSummary?.(lessonSummary);
+    setIsSummaryFullscreenOpen(true);
+    if (!sound.isSpeechPlaying() && !sound.isSpeechPaused()) {
+      sound.speakLessonSummary(lessonSummary);
+    }
+  };
+
+  // Bắt đầu hiển thị Tóm tắt bài học Toàn màn hình chữ to rõ ràng cho học sinh đọc & nghe
+  const handleStartFullscreenSummary = () => {
+    if (!lessonSummary) return;
+    sound.unlockAudio();
+    onOpenFullscreenSummary?.(lessonSummary);
+    setIsSummaryFullscreenOpen(true);
+    if (!sound.isSpeechPlaying() && !sound.isSpeechPaused()) {
+      sound.speakLessonSummary(lessonSummary);
+    }
   };
 
   // Lưu Tóm tắt bài học để sử dụng cho những lần sau (giống như Lưu bộ câu hỏi khi bắt đầu trò chơi)
@@ -1102,27 +1168,49 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
 
           {lessonSummary && (
             <>
-              <button
-                type="button"
-                onClick={handleToggleSpeakSummary}
-                className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer border transition-all ${
-                  isSpeakingSummary
-                    ? 'bg-amber-400 text-slate-950 border-white animate-pulse'
-                    : 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-400'
-                }`}
-              >
-                {isSpeakingSummary ? (
-                  <>
-                    <VolumeX className="w-3.5 h-3.5" />
-                    <span>Đang đọc... (Bấm để dừng)</span>
-                  </>
-                ) : (
-                  <>
-                    <Volume2 className="w-3.5 h-3.5" />
-                    <span>Nghe đọc tóm tắt</span>
-                  </>
-                )}
-              </button>
+              {/* Cụm nút Phát âm thanh / Tạm dừng / Tiếp tục / Dừng hẳn */}
+              {isSpeakingSummary ? (
+                <button
+                  type="button"
+                  onClick={handlePauseSpeakSummary}
+                  className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer border border-white transition-all"
+                  title="Tạm dừng ngay đoạn văn bản đang đọc"
+                >
+                  <Pause className="w-3.5 h-3.5 fill-slate-950" />
+                  <span>⏸️ Tạm dừng</span>
+                </button>
+              ) : isPausedSummary ? (
+                <button
+                  type="button"
+                  onClick={handleResumeSpeakSummary}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer border border-white animate-pulse transition-all"
+                  title="Tiếp tục phát đoạn văn bản còn lại"
+                >
+                  <Play className="w-3.5 h-3.5 fill-slate-950" />
+                  <span>▶️ Tiếp tục</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStartSpeakSummary}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white border border-indigo-400 font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>🔊 Nghe đọc tóm tắt</span>
+                </button>
+              )}
+
+              {(isSpeakingSummary || isPausedSummary) && (
+                <button
+                  type="button"
+                  onClick={handleStopSpeakSummary}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-bold text-xs flex items-center gap-1 shadow-md cursor-pointer transition-all"
+                  title="Dừng hẳn phát âm thanh"
+                >
+                  <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                  <span>Dừng hẳn</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1131,7 +1219,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                 title="Lưu nội dung tóm tắt bài học này vào Khối lớp & Lớp học để sử dụng cho những lần sau"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>💾 Lưu tóm tắt để dùng lần sau</span>
+                <span>💾 Lưu tóm tắt</span>
               </button>
 
               {detectedSavedSummary && (
@@ -1158,59 +1246,86 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       )}
 
       {lessonSummary && (
-        <div className="bg-slate-950/90 border border-emerald-500/50 rounded-xl p-3 space-y-2.5 max-h-64 overflow-y-auto text-left">
-          {/* 1. Tên bài học */}
-          <div className="border-b border-slate-800 pb-2">
-            <div className="text-[10px] font-black text-amber-400 uppercase tracking-wider">
-              1. TÊN BÀI HỌC:
+        <div className="space-y-2.5">
+          <div className="bg-slate-950/90 border border-emerald-500/50 rounded-xl p-3 space-y-2.5 max-h-60 overflow-y-auto text-left">
+            {/* 1. Tên bài học */}
+            <div className="border-b border-slate-800 pb-2">
+              <div className="text-[10px] font-black text-amber-400 uppercase tracking-wider">
+                1. TÊN BÀI HỌC:
+              </div>
+              <div className="text-xs sm:text-sm font-black text-white uppercase mt-0.5">
+                {lessonSummary.lessonTitle}
+              </div>
             </div>
-            <div className="text-xs sm:text-sm font-black text-white uppercase mt-0.5">
-              {lessonSummary.lessonTitle}
+
+            {/* 2. Nội dung tóm tắt bài học ở mức trung bình, đầy đủ 100% kiến thức */}
+            <div className="space-y-2">
+              <div className="text-[10px] font-black text-emerald-400 uppercase tracking-wider">
+                2. NỘI DUNG TÓM TẮT BÀI HỌC (MỨC TRUNG BÌNH • ĐẦY ĐỦ 100% KIẾN THỨC TRỌNG TÂM):
+              </div>
+
+              {lessonSummary.overview && (
+                <div className="text-xs text-slate-200 font-semibold bg-slate-900/90 border border-slate-800 rounded-lg p-2 leading-relaxed">
+                  {lessonSummary.overview}
+                </div>
+              )}
+
+              {Array.isArray(lessonSummary.sections) && lessonSummary.sections.length > 0 && (
+                <div className="space-y-2">
+                  {lessonSummary.sections.map((sec, sIdx) => (
+                    <div
+                      key={sIdx}
+                      className="bg-slate-900/95 border border-emerald-500/30 rounded-xl p-2.5 space-y-1"
+                    >
+                      {sec.heading && (
+                        <div className="text-xs font-black text-amber-300">
+                          {sec.heading}
+                        </div>
+                      )}
+                      <ul className="space-y-1 pl-3 list-disc text-xs text-slate-200 leading-relaxed">
+                        {sec.points.map((pt, pIdx) => (
+                          <li key={pIdx} className="break-words">
+                            {pt}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {lessonSummary.keyTakeaway && (
+                <div className="bg-amber-950/60 border border-amber-400/50 rounded-xl p-2.5 text-xs text-amber-200 font-bold leading-relaxed">
+                  🎯 <strong className="text-amber-300 uppercase">Ghi nhớ & Yêu cầu cần đạt:</strong>{' '}
+                  {lessonSummary.keyTakeaway}
+                </div>
+              )}
             </div>
           </div>
 
-          {/* 2. Nội dung tóm tắt bài học ở mức trung bình, đầy đủ 100% kiến thức */}
-          <div className="space-y-2">
-            <div className="text-[10px] font-black text-emerald-400 uppercase tracking-wider">
-              2. NỘI DUNG TÓM TẮT BÀI HỌC (MỨC TRUNG BÌNH • ĐẦY ĐỦ 100% KIẾN THỨC TRỌNG TÂM):
-            </div>
+          {/* CỤM NÚT LƯU & BẮT ĐẦU HIỂN THỊ TÓM TẮT TOÀN MÀN HÌNH (GIỐNG NHƯ BẮT ĐẦU TRÒ CHƠI) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={handleSaveAndStartFullscreenSummary}
+              className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-400 via-teal-300 to-emerald-400 hover:from-emerald-300 hover:to-teal-200 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg cursor-pointer transition-all"
+            >
+              <Save className="w-4 h-4" />
+              <span>💾 LƯU & BẮT ĐẦU HIỂN THỊ TÓM TẮT</span>
+            </button>
 
-            {lessonSummary.overview && (
-              <div className="text-xs text-slate-200 font-semibold bg-slate-900/90 border border-slate-800 rounded-lg p-2 leading-relaxed">
-                {lessonSummary.overview}
-              </div>
-            )}
-
-            {Array.isArray(lessonSummary.sections) && lessonSummary.sections.length > 0 && (
-              <div className="space-y-2">
-                {lessonSummary.sections.map((sec, sIdx) => (
-                  <div
-                    key={sIdx}
-                    className="bg-slate-900/95 border border-emerald-500/30 rounded-xl p-2.5 space-y-1"
-                  >
-                    {sec.heading && (
-                      <div className="text-xs font-black text-amber-300">
-                        {sec.heading}
-                      </div>
-                    )}
-                    <ul className="space-y-1 pl-3 list-disc text-xs text-slate-200 leading-relaxed">
-                      {sec.points.map((pt, pIdx) => (
-                        <li key={pIdx} className="break-words">
-                          {pt}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {lessonSummary.keyTakeaway && (
-              <div className="bg-amber-950/60 border border-amber-400/50 rounded-xl p-2.5 text-xs text-amber-200 font-bold leading-relaxed">
-                🎯 <strong className="text-amber-300 uppercase">Ghi nhớ & Yêu cầu cần đạt:</strong>{' '}
-                {lessonSummary.keyTakeaway}
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={handleStartFullscreenSummary}
+              className="py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white border border-indigo-400 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg cursor-pointer transition-all"
+            >
+              <Maximize2 className="w-4 h-4" />
+              <span>
+                {detectedSavedSummary
+                  ? 'BẮT ĐẦU HIỂN THỊ TÓM TẮT ĐÃ LƯU'
+                  : 'BẮT ĐẦU HIỂN THỊ TOÀN MÀN HÌNH'}
+              </span>
+            </button>
           </div>
         </div>
       )}
@@ -2237,6 +2352,28 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Màn hình Trình chiếu Tóm tắt trọng tâm bài học Toàn màn hình chữ to rõ ràng cho học sinh đọc & nghe */}
+      <LessonSummaryFullscreenModal
+        isOpen={isSummaryFullscreenOpen}
+        summary={lessonSummary}
+        weekNumber={pendingConfig?.weekNumber || weekNumber}
+        className={pendingConfig?.className || classNameInput || 'Lớp học'}
+        isSaved={Boolean(detectedSavedSummary)}
+        autoPlayOnOpen={false}
+        onClose={() => setIsSummaryFullscreenOpen(false)}
+        onSaveSummary={handleSaveLessonSummary}
+        onStartQuizGame={
+          previewQuestions && pendingConfig
+            ? handleSaveAndStartGame
+            : detectedSavedQuiz && useSavedQuiz && detectedSavedQuiz.questions.length > 0
+            ? () => {
+                const fakeEv = { preventDefault: () => {} } as React.FormEvent;
+                void handleSubmit(fakeEv);
+              }
+            : undefined
+        }
+      />
 
       {/* Settings Modal (Gemini API Key) */}
       <SettingsModal
