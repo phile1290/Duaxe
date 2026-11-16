@@ -350,12 +350,6 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
                   ({activeRacer?.name} • Móc {currentHook}/10 • {activeRacer?.score || 0}đ • ✅{' '}
                   {currentCorrect} • ⏱️ {currentTotalSec.toFixed(1)}s)
                 </span>
-                {studentCallCount > 1 && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-600/90 border border-indigo-300 text-white text-[10px] font-black">
-                    <Shuffle className="w-2.5 h-2.5" />
-                    <span>Lần {studentCallCount}</span>
-                  </span>
-                )}
               </div>
             ) : (
               <div className="text-xs font-bold text-amber-300 leading-snug">

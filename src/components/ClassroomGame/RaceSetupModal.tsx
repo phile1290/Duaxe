@@ -26,6 +26,8 @@ import {
   findSavedQuizForLesson,
   saveQuizForLessonAndClass,
   deleteSavedQuizForLesson,
+  saveLessonSummaryForLessonAndClass,
+  deleteSavedLessonSummaryForLesson,
   SavedLessonQuiz,
   extractGradeFromClass,
   getUniqueSavedQuizzesForGrade,
@@ -145,6 +147,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
 
   // Tóm tắt nội dung bài học (Đặt ngay phía trên nút Bắt đầu trò chơi)
   const [lessonSummary, setLessonSummary] = useState<LessonSummaryData | null>(null);
+  const [detectedSavedSummary, setDetectedSavedSummary] = useState<LessonSummaryData | null>(null);
   const [isSummarizingLesson, setIsSummarizingLesson] = useState<boolean>(false);
   const [summaryStatusMessage, setSummaryStatusMessage] = useState<string | null>(null);
   const [isSpeakingSummary, setIsSpeakingSummary] = useState<boolean>(false);
@@ -284,9 +287,12 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
         subject,
         currentGradeGroupId
       );
-      setDetectedSavedQuiz(found);
+      const hasSavedQuestions = Boolean(found && Array.isArray(found.questions) && found.questions.length > 0);
+      setDetectedSavedQuiz(hasSavedQuestions ? found : null);
+      setDetectedSavedSummary(found?.lessonSummary || null);
+
       if (found) {
-        if (!pdfBase64) {
+        if (hasSavedQuestions && !pdfBase64) {
           setUseSavedQuiz(true);
         }
         if (!lessonTitle.trim() && found.lessonTitle) {
@@ -294,10 +300,15 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
         }
         if (found.lessonSummary && !pdfBase64) {
           setLessonSummary(found.lessonSummary);
+        } else if (!found.lessonSummary && !isSummarizingLesson) {
+          setLessonSummary(null);
         }
+      } else if (!isSummarizingLesson) {
+        setLessonSummary(null);
       }
     } else {
       setDetectedSavedQuiz(null);
+      setDetectedSavedSummary(null);
     }
   }, [currentClassId, classNameInput, lessonTitle, weekNumber, subject, currentGradeGroupId, savedGradeGroups, pdfBase64]);
 
@@ -394,6 +405,80 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     });
   };
 
+  // Lưu Tóm tắt bài học để sử dụng cho những lần sau (giống như Lưu bộ câu hỏi khi bắt đầu trò chơi)
+  const handleSaveLessonSummary = () => {
+    if (!lessonSummary) {
+      showToast('Chưa có nội dung tóm tắt bài học để lưu!', 'error');
+      return;
+    }
+
+    const effectiveClassId =
+      currentClassId && currentClassId !== '__new__'
+        ? currentClassId
+        : getActiveClassId() || `class-${Date.now()}`;
+    const cleanClassName = (pendingConfig?.className || classNameInput || 'Lớp học').trim();
+    const resolvedTitle = (
+      lessonSummary.lessonTitle ||
+      pendingConfig?.lessonTitle ||
+      lessonTitle ||
+      'BÀI HỌC'
+    )
+      .trim()
+      .toUpperCase();
+    const activeSubj = pendingConfig?.subject || subject;
+    const activeWeek = pendingConfig?.weekNumber || weekNumber;
+
+    const res = saveLessonSummaryForLessonAndClass(
+      effectiveClassId,
+      resolvedTitle,
+      lessonSummary,
+      activeSubj,
+      lessonTitle || resolvedTitle,
+      activeWeek,
+      cleanClassName,
+      currentGradeGroupId
+    );
+
+    const updatedShared = getUniqueSavedQuizzesForGrade(
+      effectiveClassId,
+      cleanClassName,
+      activeSubj,
+      currentGradeGroupId
+    );
+    setGradeSavedQuizzes(updatedShared);
+    setDetectedSavedSummary(lessonSummary);
+    setLessonTitle(resolvedTitle);
+    showToast(res.message, res.success ? 'success' : 'error');
+  };
+
+  // Xóa Tóm tắt bài học đã lưu
+  const handleDeleteSavedLessonSummary = () => {
+    const effectiveClassId = currentClassId || getActiveClassId();
+    const activeSubj = pendingConfig?.subject || subject;
+    const activeWeek = pendingConfig?.weekNumber || weekNumber;
+    const targetLesson =
+      lessonSummary?.lessonTitle || pendingConfig?.lessonTitle || lessonTitle;
+
+    const res = deleteSavedLessonSummaryForLesson(
+      effectiveClassId,
+      targetLesson,
+      classNameInput,
+      activeWeek,
+      activeSubj,
+      currentGradeGroupId
+    );
+
+    const updatedShared = getUniqueSavedQuizzesForGrade(
+      effectiveClassId,
+      classNameInput,
+      activeSubj,
+      currentGradeGroupId
+    );
+    setGradeSavedQuizzes(updatedShared);
+    setDetectedSavedSummary(null);
+    showToast(res.message, res.success ? 'info' : 'error');
+  };
+
   // Chọn Khối lớp từ menu xổ xuống
   const handleSelectGradeGroup = (selectedGradeId: string) => {
     if (!selectedGradeId || selectedGradeId === '__new__') {
@@ -433,7 +518,9 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       );
       setGradeSavedQuizzes(nextShared);
       const quizInWeek = nextShared.find((q) => q.weekNumber === weekNumber) || nextShared[0] || null;
-      setDetectedSavedQuiz(quizInWeek);
+      setDetectedSavedQuiz(quizInWeek && quizInWeek.questions.length > 0 ? quizInWeek : null);
+      setDetectedSavedSummary(quizInWeek?.lessonSummary || null);
+      setLessonSummary(quizInWeek?.lessonSummary || null);
       setLessonTitle(quizInWeek ? quizInWeek.lessonTitle : '');
 
       showToast(`Đã chọn "${foundGrp.gradeName}"!`, 'info');
@@ -506,18 +593,23 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     );
     setGradeSavedQuizzes(nextShared);
 
-    // Kiểm tra xem ở môn học mới này, tuần hiện tại có bộ câu hỏi nào đã lưu không
+    // Kiểm tra xem ở môn học mới này, tuần hiện tại có bộ câu hỏi / tóm tắt nào đã lưu không
     const quizForWeekInNextSubj = nextShared.find((q) => q.weekNumber === weekNumber) || null;
     if (quizForWeekInNextSubj) {
       setLessonTitle(quizForWeekInNextSubj.lessonTitle);
-      setDetectedSavedQuiz(quizForWeekInNextSubj);
-      setUseSavedQuiz(true);
+      const hasQs = quizForWeekInNextSubj.questions.length > 0;
+      setDetectedSavedQuiz(hasQs ? quizForWeekInNextSubj : null);
+      setDetectedSavedSummary(quizForWeekInNextSubj.lessonSummary || null);
+      setLessonSummary(quizForWeekInNextSubj.lessonSummary || null);
+      if (hasQs) setUseSavedQuiz(true);
     } else {
       // Nếu tên bài học trước đó là của bộ câu hỏi đã lưu ở môn học cũ -> Xóa ngay để không nhầm lẫn giữa các môn!
       if (detectedSavedQuiz && lessonTitle.trim().toUpperCase() === detectedSavedQuiz.lessonTitle.trim().toUpperCase()) {
         setLessonTitle('');
       }
       setDetectedSavedQuiz(null);
+      setDetectedSavedSummary(null);
+      setLessonSummary(null);
     }
   };
 
@@ -590,7 +682,9 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
         const matchedQuiz = sharedForNext.find((q) => q.weekNumber === nextWeek) || sharedForNext[0] || null;
         setWeekNumber(nextWeek);
         setLessonTitle(matchedQuiz ? matchedQuiz.lessonTitle : '');
-        setDetectedSavedQuiz(matchedQuiz);
+        setDetectedSavedQuiz(matchedQuiz && matchedQuiz.questions.length > 0 ? matchedQuiz : null);
+        setDetectedSavedSummary(matchedQuiz?.lessonSummary || null);
+        setLessonSummary(matchedQuiz?.lessonSummary || null);
       }
 
       if (found.teamsConfig && found.teamsConfig.length > 0) {
@@ -814,7 +908,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       teamsConfig: currentTeams,
       pdfFileName: pdfFileName || undefined,
       pdfBase64,
-      lessonSummary: lessonSummary || detectedSavedQuiz?.lessonSummary || undefined,
+      lessonSummary: lessonSummary || detectedSavedSummary || detectedSavedQuiz?.lessonSummary || undefined,
     };
 
     // Case 1: Use previously saved questions for this lesson (normalized to obey strict visual rules)!
@@ -968,11 +1062,18 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
             📖
           </div>
           <div className="min-w-0">
-            <h4 className="text-xs sm:text-sm font-black text-emerald-300 uppercase tracking-wide">
-              TÓM TẮT TRỌNG TÂM BÀI HỌC (MỨC TRUNG BÌNH • ĐẦY ĐỦ 100% KIẾN THỨC)
-            </h4>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h4 className="text-xs sm:text-sm font-black text-emerald-300 uppercase tracking-wide">
+                TÓM TẮT TRỌNG TÂM BÀI HỌC (MỨC TRUNG BÌNH • ĐẦY ĐỦ 100% KIẾN THỨC)
+              </h4>
+              {detectedSavedSummary && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/60 text-amber-300 font-black text-[10px]">
+                  ★ ĐÃ LƯU TÓM TẮT DÙNG LẦN SAU
+                </span>
+              )}
+            </div>
             <p className="text-[10px] sm:text-[11px] text-emerald-100/85">
-              Độ dài mức trung bình vừa phải, đảm bảo đầy đủ toàn bộ kiến thức trọng tâm không bỏ sót và phát âm thanh chuẩn Tiếng Việt & Tiếng Anh
+              Độ dài mức trung bình vừa phải, đảm bảo đầy đủ toàn bộ kiến thức trọng tâm không bỏ sót và lưu lại để sử dụng cho những lần sau
             </p>
           </div>
         </div>
@@ -993,34 +1094,58 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
               <>
                 <BookOpen className="w-3.5 h-3.5" />
                 <span>
-                  {lessonSummary ? '🔄 Tóm tắt & Đọc lại trọng tâm' : '📖 Tóm tắt trọng tâm bài học'}
+                  {lessonSummary ? '🔄 Tóm tắt mới bằng AI' : '📖 Tóm tắt trọng tâm bài học'}
                 </span>
               </>
             )}
           </button>
 
           {lessonSummary && (
-            <button
-              type="button"
-              onClick={handleToggleSpeakSummary}
-              className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer border transition-all ${
-                isSpeakingSummary
-                  ? 'bg-amber-400 text-slate-950 border-white animate-pulse'
-                  : 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-400'
-              }`}
-            >
-              {isSpeakingSummary ? (
-                <>
-                  <VolumeX className="w-3.5 h-3.5" />
-                  <span>Đang đọc... (Bấm để dừng)</span>
-                </>
-              ) : (
-                <>
-                  <Volume2 className="w-3.5 h-3.5" />
-                  <span>Nghe đọc tóm tắt</span>
-                </>
+            <>
+              <button
+                type="button"
+                onClick={handleToggleSpeakSummary}
+                className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer border transition-all ${
+                  isSpeakingSummary
+                    ? 'bg-amber-400 text-slate-950 border-white animate-pulse'
+                    : 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-400'
+                }`}
+              >
+                {isSpeakingSummary ? (
+                  <>
+                    <VolumeX className="w-3.5 h-3.5" />
+                    <span>Đang đọc... (Bấm để dừng)</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>Nghe đọc tóm tắt</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSaveLessonSummary}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-300/60 font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
+                title="Lưu nội dung tóm tắt bài học này vào Khối lớp & Lớp học để sử dụng cho những lần sau"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>💾 Lưu tóm tắt để dùng lần sau</span>
+              </button>
+
+              {detectedSavedSummary && (
+                <button
+                  type="button"
+                  onClick={handleDeleteSavedLessonSummary}
+                  className="px-2.5 py-1.5 rounded-xl bg-rose-900/90 hover:bg-rose-800 text-rose-100 border border-rose-500/60 font-bold text-xs flex items-center gap-1 shadow-md cursor-pointer transition-all"
+                  title="Xóa bản tóm tắt bài học đã lưu"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Xóa tóm tắt đã lưu</span>
+                </button>
               )}
-            </button>
+            </>
           )}
         </div>
       </div>
@@ -1565,17 +1690,22 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                   onChange={(e) => {
                     const selectedW = parseInt(e.target.value, 10);
                     setWeekNumber(selectedW);
-                    // Chỉ nạp bộ câu hỏi đã lưu nếu thuộc đúng (Khối lớp + Môn học) hiện tại!
+                    // Chỉ nạp bộ câu hỏi / tóm tắt đã lưu nếu thuộc đúng (Khối lớp + Môn học) hiện tại!
                     const quizForWeek = gradeSavedQuizzes.find((q) => q.weekNumber === selectedW);
                     if (quizForWeek) {
                       setLessonTitle(quizForWeek.lessonTitle);
-                      setDetectedSavedQuiz(quizForWeek);
-                      setUseSavedQuiz(true);
+                      const hasQs = quizForWeek.questions.length > 0;
+                      setDetectedSavedQuiz(hasQs ? quizForWeek : null);
+                      setDetectedSavedSummary(quizForWeek.lessonSummary || null);
+                      setLessonSummary(quizForWeek.lessonSummary || null);
+                      if (hasQs) setUseSavedQuiz(true);
                     } else {
                       if (detectedSavedQuiz && lessonTitle.trim().toUpperCase() === detectedSavedQuiz.lessonTitle.trim().toUpperCase()) {
                         setLessonTitle('');
                       }
                       setDetectedSavedQuiz(null);
+                      setDetectedSavedSummary(null);
+                      setLessonSummary(null);
                     }
                   }}
                   className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold text-xs sm:text-sm focus:outline-none focus:border-amber-400"
@@ -1587,7 +1717,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                       <option key={week} value={week}>
                         Tuần {week}
                         {savedInGradeAndSubject
-                          ? ` — ★ Đã lưu [${scopeTitle} - Môn ${subject}]: ${savedInGradeAndSubject.lessonTitle} (${savedInGradeAndSubject.questions.length} câu)`
+                          ? ` — ★ Đã lưu [${scopeTitle} - Môn ${subject}]: ${savedInGradeAndSubject.lessonTitle} (${savedInGradeAndSubject.questions.length} câu${savedInGradeAndSubject.lessonSummary ? ' • Có Tóm tắt' : ''})`
                           : ''}
                       </option>
                     );
@@ -1807,7 +1937,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                     <div className="flex flex-wrap gap-1.5">
                       {gradeSavedQuizzes.map((sq, idx) => {
                         const isSelected =
-                          detectedSavedQuiz?.lessonTitle === sq.lessonTitle && useSavedQuiz;
+                          lessonTitle.trim().toUpperCase() === sq.lessonTitle.trim().toUpperCase();
                         return (
                           <button
                             key={`${sq.lessonTitle}-${idx}`}
@@ -1815,8 +1945,15 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                             onClick={() => {
                               setLessonTitle(sq.lessonTitle);
                               if (sq.weekNumber) setWeekNumber(sq.weekNumber);
-                              setDetectedSavedQuiz(sq);
-                              setUseSavedQuiz(true);
+                              const hasQs = sq.questions.length > 0;
+                              setDetectedSavedQuiz(hasQs ? sq : null);
+                              setDetectedSavedSummary(sq.lessonSummary || null);
+                              if (sq.lessonSummary) {
+                                setLessonSummary(sq.lessonSummary);
+                              }
+                              if (hasQs) {
+                                setUseSavedQuiz(true);
+                              }
                             }}
                             className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
                               isSelected
@@ -1826,7 +1963,9 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                           >
                             <span>
                               {sq.weekNumber ? `[Tuần ${sq.weekNumber}] ` : ''}
-                              {sq.lessonTitle} ({sq.questions.length} câu)
+                              {sq.lessonTitle}{' '}
+                              {sq.questions.length > 0 ? `(${sq.questions.length} câu)` : ''}
+                              {sq.lessonSummary ? ' [📖 Đã lưu Tóm tắt]' : ''}
                             </span>
                           </button>
                         );

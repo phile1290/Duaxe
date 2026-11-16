@@ -13,6 +13,7 @@ interface ChickPickerArenaProps {
   studentCallCounts?: Record<string, number>;
   onSelectStudent: (studentName: string, racerIndex?: number) => void;
   onSelectTeamFilter?: (racerIndex: number) => void;
+  onResetCalledStudents?: () => void;
 }
 
 interface Duck3DPalette {
@@ -195,6 +196,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
   studentCallCounts = {},
   onSelectStudent,
   onSelectTeamFilter,
+  onResetCalledStudents,
 }) => {
   const [isRacing, setIsRacing] = useState(false);
   const [winnerDuck, setWinnerDuck] = useState<RacingDuck | null>(null);
@@ -204,10 +206,13 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
   const ducksRef = useRef<RacingDuck[]>([]);
   ducksRef.current = ducks;
 
+  const studentCallCountsRef = useRef<Record<string, number>>(studentCallCounts);
+  studentCallCountsRef.current = studentCallCounts;
+
   const raceIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Khởi tạo danh sách các chú vịt 3D đứng tại VẠCH XUẤT PHÁT với THỨ TỰ XÁO TRỘN NGẪU NHIÊN LỘN XỘN
-  const buildStartingDucks = (): RacingDuck[] => {
+  // Lấy toàn bộ danh sách ứng viên học sinh duy nhất theo chế độ chơi & bộ lọc đội
+  const getCandidateItems = (teamFilterOverride: number | 'all' = filterTeamIdx) => {
     const rawItems: Array<{
       id: string;
       name: string;
@@ -215,12 +220,17 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
       racerIndex: number;
       colorHex: string;
     }> = [];
+    const seenKeys = new Set<string>();
 
     if (gameMode === 'individual') {
       racers.forEach((r, rIdx) => {
+        const cleanName = r.name.trim();
+        const normKey = normalizeEntityKey(cleanName);
+        if (!normKey || seenKeys.has(normKey)) return;
+        seenKeys.add(normKey);
         rawItems.push({
           id: `duck-ind-${rIdx}`,
-          name: r.name,
+          name: cleanName,
           teamName: 'Cá nhân',
           racerIndex: rIdx,
           colorHex: r.colorHex,
@@ -228,7 +238,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
       });
     } else {
       racers.forEach((r, rIdx) => {
-        if (filterTeamIdx !== 'all' && filterTeamIdx !== rIdx) return;
+        if (teamFilterOverride !== 'all' && teamFilterOverride !== rIdx) return;
 
         const names =
           r.memberNames && r.memberNames.length > 0
@@ -238,9 +248,13 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
         const effectiveNames = names.length > 0 ? names : [r.name];
 
         effectiveNames.forEach((sName, sIdx) => {
+          const cleanName = sName.trim();
+          const normKey = normalizeEntityKey(cleanName);
+          if (!normKey || seenKeys.has(normKey)) return;
+          seenKeys.add(normKey);
           rawItems.push({
             id: `duck-team-${rIdx}-${sIdx}`,
-            name: sName,
+            name: cleanName,
             teamName: r.name,
             racerIndex: rIdx,
             colorHex: r.colorHex,
@@ -249,8 +263,25 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
       });
     }
 
-    // Xáo trộn ngẫu nhiên lộn xộn danh sách học sinh các chú vịt và bảng màu 3D (không xếp theo thứ tự)
-    const shuffledItems = shuffleDuckArrayRandomly(rawItems);
+    return rawItems;
+  };
+
+  // Khởi tạo danh sách các chú vịt 3D đứng tại VẠCH XUẤT PHÁT với THỨ TỰ XÁO TRỘN NGẪU NHIÊN LỘN XỘN
+  // ĐẶC BIỆT: MỖI HỌC SINH CHỈ ĐƯỢC GỌI 1 LẦN DUY NHẤT (Chỉ đưa những học sinh CHƯA ĐƯỢC GỌI vào vạch xuất phát!)
+  const buildStartingDucks = (
+    overrideCallMap?: Record<string, number>,
+    teamFilterOverride: number | 'all' = filterTeamIdx
+  ): RacingDuck[] => {
+    const callMap = overrideCallMap ?? studentCallCountsRef.current;
+    const candidateItems = getCandidateItems(teamFilterOverride);
+
+    // Lọc bỏ toàn bộ những học sinh đã được gọi trước đó (mỗi học sinh chỉ gọi 1 lần duy nhất)
+    const uncalledItems = candidateItems.filter(
+      (item) => (callMap[normalizeEntityKey(item.name)] || 0) === 0
+    );
+
+    // Xáo trộn ngẫu nhiên lộn xộn danh sách học sinh chưa gọi và bảng màu 3D (không xếp theo thứ tự)
+    const shuffledItems = shuffleDuckArrayRandomly(uncalledItems);
     const shuffledPalettes = shuffleDuckArrayRandomly(DUCK_3D_PALETTES);
 
     const total = Math.max(1, shuffledItems.length);
@@ -286,19 +317,19 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
     }
     sound.stopDuckSwimmingSound();
     setIsRacing(false);
-    const initialDucks = buildStartingDucks();
+    const initialDucks = buildStartingDucks(studentCallCountsRef.current, filterTeamIdx);
     setDucks(initialDucks);
     if (!selectedStudentName) {
       setWinnerDuck(null);
     }
   }, [gameMode, racers, students, filterTeamIdx]);
 
-  // Đồng bộ khi selectedStudentName thay đổi từ bên ngoài (ví dụ khi sang câu hỏi mới -> reset & xáo trộn lại vịt ở vạch xuất phát)
+  // Đồng bộ khi selectedStudentName thay đổi từ bên ngoài (ví dụ khi sang câu hỏi mới -> reset & chỉ giữ học sinh CHƯA GỌI ở vạch xuất phát)
   useEffect(() => {
     if (!selectedStudentName && !isRacing) {
       sound.stopDuckSwimmingSound();
       setWinnerDuck(null);
-      setDucks(buildStartingDucks());
+      setDucks(buildStartingDucks(studentCallCountsRef.current, filterTeamIdx));
       return;
     }
     if (selectedStudentName && !isRacing) {
@@ -309,7 +340,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
         setWinnerDuck(found);
       }
     }
-  }, [selectedStudentName]);
+  }, [selectedStudentName, studentCallCounts]);
 
   useEffect(() => {
     return () => {
@@ -320,7 +351,7 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
     };
   }, []);
 
-  // Đặt lại & xáo trộn ngẫu nhiên tất cả các chú vịt về Vạch Xuất Phát
+  // Đặt lại & xáo trộn ngẫu nhiên các chú vịt CHƯA ĐƯỢC GỌI về Vạch Xuất Phát
   const handleResetToStartLine = () => {
     if (raceIntervalRef.current) {
       clearInterval(raceIntervalRef.current);
@@ -329,21 +360,31 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
     sound.stopDuckSwimmingSound();
     setIsRacing(false);
     setWinnerDuck(null);
-    setDucks(buildStartingDucks());
+    setDucks(buildStartingDucks(studentCallCountsRef.current, filterTeamIdx));
     sound.playClick();
   };
 
   // Bắt đầu cuộc đua vịt 3D gọi tên học sinh:
+  // - CHỈ những học sinh CHƯA ĐƯỢC GỌI mới tham gia đường đua (mỗi học sinh chỉ được gọi 1 lần duy nhất!)
   // - Danh sách các chú vịt được xếp NGẪU NHIÊN LỘN XỘN tại VẠCH XUẤT PHÁT (START_LINE_X)
   // - Khi bơi phát hiệu ứng âm thanh bơi dưới nước sống động như vịt bơi ngoài đời thực
   // - Bơi ngẫu nhiên, lượn sóng mềm mại (KHÔNG theo một đường thẳng cố định)
   // - TUYỆT ĐỐI KHÔNG BƠI LÙI (vx luôn > 0)
-  // - Tốc độ thay đổi ngẫu nhiên liên tục: vịt đang dẫn đầu có thể bơi chậm lại, vịt phía sau bứt tốc vượt qua mặt và về đích!
   // - Khi vịt về đích: Dừng tiếng bơi nước và phát âm thanh "Mời bạn + Họ và tên của học sinh đó"
   const handleStartDuckRace = () => {
     if (isRacing) return;
-    const freshDucks = buildStartingDucks().map((d) => {
-      // Lúc xuất phát: một số chú vịt vọt nhanh lên trước, một số chú vịt khởi đầu chậm hơn
+
+    let startingList = buildStartingDucks(studentCallCountsRef.current, filterTeamIdx);
+    // Nếu đang lọc riêng 1 đội mà đội đó đã được gọi hết, tự động chuyển sang tất cả các đội còn học sinh chưa gọi
+    if (startingList.length === 0 && filterTeamIdx !== 'all') {
+      const allTeamsList = buildStartingDucks(studentCallCountsRef.current, 'all');
+      if (allTeamsList.length > 0) {
+        setFilterTeamIdx('all');
+        startingList = allTeamsList;
+      }
+    }
+
+    const freshDucks = startingList.map((d) => {
       const startBurst =
         Math.random() < 0.35
           ? 0.65 + Math.random() * 0.35 // Khởi đầu nhanh
@@ -466,6 +507,11 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
         }
         sound.stopDuckSwimmingSound();
         const champ: RacingDuck = finishedWinner;
+        // Đánh dấu ngay vào ref để đảm bảo học sinh này không bao giờ bị gọi lại lần thứ 2
+        studentCallCountsRef.current = {
+          ...studentCallCountsRef.current,
+          [normalizeEntityKey(champ.name)]: 1,
+        };
         setIsRacing(false);
         setWinnerDuck(champ);
         sound.playCorrect();
@@ -476,10 +522,18 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
     }, 50);
   };
 
-  // Cho phép giáo viên bấm trực tiếp vào 1 chú vịt nếu muốn chọn nhanh học sinh đó
+  // Cho phép giáo viên bấm trực tiếp vào 1 chú vịt chưa được gọi nếu muốn chọn nhanh học sinh đó
   const handleManualPickDuck = (duck: RacingDuck) => {
     if (isRacing) return;
+    const normKey = normalizeEntityKey(duck.name);
+    if ((studentCallCountsRef.current[normKey] || 0) >= 1) {
+      return;
+    }
     sound.stopDuckSwimmingSound();
+    studentCallCountsRef.current = {
+      ...studentCallCountsRef.current,
+      [normKey]: 1,
+    };
     const updated = ducksRef.current.map((d) =>
       d.id === duck.id ? { ...d, x: FINISH_LINE_X, isTurboSurging: true } : d
     );
@@ -493,9 +547,14 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
 
   const activeRacer = racers[currentRacerIndex] || racers[0];
   const displayedStudentFullName = winnerDuck?.name || selectedStudentName || null;
-  const caughtCallCount = displayedStudentFullName
-    ? studentCallCounts[normalizeEntityKey(displayedStudentFullName)] || 1
-    : 0;
+
+  const allCandidatesInScope = getCandidateItems(filterTeamIdx);
+  const totalUniqueStudents = allCandidatesInScope.length;
+  const uncalledStudentsInScope = allCandidatesInScope.filter(
+    (item) => (studentCallCounts[normalizeEntityKey(item.name)] || 0) === 0
+  );
+  const uncalledCount = uncalledStudentsInScope.length;
+  const calledCount = Math.max(0, totalUniqueStudents - uncalledCount);
 
   // Tìm chú vịt đang dẫn đầu khi đang đua
   const leadingDuckId = isRacing
@@ -530,10 +589,10 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
               <span className="text-lg sm:text-xl shrink-0">🦆🌊🏁</span>
               <div className="min-w-0">
                 <h3 className="text-[11px] sm:text-xs font-black text-cyan-300 uppercase tracking-wider leading-tight truncate">
-                  Đua Vịt 3D Gọi Tên Học Sinh (Xếp Ngẫu Nhiên)
+                  Đua Vịt 3D Gọi Tên (Mỗi Học Sinh Chỉ Gọi 1 Lần)
                 </h3>
                 <p className="text-[10px] text-amber-200 font-semibold truncate">
-                  Vịt 3D xếp ngẫu nhiên lộn xộn • Âm thanh bơi dưới nước sống động • Về đích đọc tên học sinh
+                  Chưa gọi: {uncalledCount}/{totalUniqueStudents} HS • Đã gọi: {calledCount} HS
                 </p>
               </div>
             </>
@@ -577,11 +636,11 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
             </div>
           )}
 
-          {!isRacing && (
+          {!isRacing && uncalledCount > 0 && (
             <button
               type="button"
               onClick={handleResetToStartLine}
-              title="Xáo trộn ngẫu nhiên lại vị trí các chú vịt tại vạch xuất phát"
+              title="Xáo trộn ngẫu nhiên lại vị trí các chú vịt chưa được gọi tại vạch xuất phát"
               className="px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-200 font-bold text-xs border border-cyan-500/40 flex items-center gap-1 cursor-pointer"
             >
               {displayedStudentFullName ? (
@@ -598,21 +657,39 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleStartDuckRace}
-            disabled={isRacing}
-            className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 via-orange-400 to-rose-500 hover:from-amber-300 hover:to-rose-400 disabled:opacity-60 text-slate-950 font-black text-xs sm:text-sm shadow-lg shadow-amber-500/30 flex items-center gap-1.5 cursor-pointer transition-transform active:scale-95 border-2 border-white/70"
-          >
-            <Flag className={`w-4 h-4 ${isRacing ? 'animate-bounce' : ''}`} />
-            <span>
-              {isRacing
-                ? 'Đang bơi đua về đích...'
-                : displayedStudentFullName
-                ? 'Gọi tên tiếp (Đua vịt 3D)'
-                : 'Gọi tên (Bắt đầu đua vịt)'}
-            </span>
-          </button>
+          {!isRacing && uncalledCount === 0 && totalUniqueStudents > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                onResetCalledStudents?.();
+                studentCallCountsRef.current = {};
+                setWinnerDuck(null);
+                setDucks(buildStartingDucks({}, filterTeamIdx));
+                sound.playClick();
+              }}
+              title="Tất cả học sinh đều đã được gọi 1 lần. Bấm để đặt lại lượt gọi mới!"
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 font-black text-xs sm:text-sm shadow-lg flex items-center gap-1.5 cursor-pointer border-2 border-white"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Đã gọi hết {totalUniqueStudents} HS • Đặt lại lượt gọi</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleStartDuckRace}
+              disabled={isRacing || uncalledCount === 0}
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 via-orange-400 to-rose-500 hover:from-amber-300 hover:to-rose-400 disabled:opacity-60 text-slate-950 font-black text-xs sm:text-sm shadow-lg shadow-amber-500/30 flex items-center gap-1.5 cursor-pointer transition-transform active:scale-95 border-2 border-white/70"
+            >
+              <Flag className={`w-4 h-4 ${isRacing ? 'animate-bounce' : ''}`} />
+              <span>
+                {isRacing
+                  ? 'Đang bơi đua về đích...'
+                  : displayedStudentFullName
+                  ? `Gọi bạn tiếp (${uncalledCount} bạn chưa gọi)`
+                  : `Gọi tên (${uncalledCount} bạn chưa gọi)`}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -967,6 +1044,34 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
             </button>
           );
         })}
+        {/* Thông báo khi đã gọi hết 100% học sinh trong lớp (mỗi học sinh chỉ gọi 1 lần) */}
+        {!isRacing && !displayedStudentFullName && ducks.length === 0 && totalUniqueStudents > 0 && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+            <div className="bg-slate-900/95 border-2 border-amber-400 rounded-2xl p-4 text-center max-w-md space-y-2.5 shadow-2xl">
+              <div className="text-2xl">🎉🦆🏆</div>
+              <div className="text-xs sm:text-sm font-black text-amber-300 uppercase">
+                Đã gọi đủ 100% học sinh ({totalUniqueStudents}/{totalUniqueStudents} bạn)!
+              </div>
+              <p className="text-[11px] sm:text-xs text-slate-200 leading-relaxed">
+                Mỗi học sinh chỉ được gọi 1 lần duy nhất (không gọi lặp lại). Nếu muốn bắt đầu vòng gọi tên mới cho cả lớp, bấm nút bên dưới:
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  onResetCalledStudents?.();
+                  studentCallCountsRef.current = {};
+                  setWinnerDuck(null);
+                  setDucks(buildStartingDucks({}, filterTeamIdx));
+                  sound.playClick();
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 shadow-lg cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Đặt lại danh sách để bắt đầu vòng gọi mới</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Thanh Trạng Thái Phía Dưới */}
@@ -983,12 +1088,9 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
                   {winnerDuck?.teamName || activeRacer?.name}
                 </span>
               )}
-              {caughtCallCount > 1 && (
-                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-indigo-950 text-indigo-200 border border-indigo-400/50 font-black">
-                  <Shuffle className="w-2.5 h-2.5" />
-                  <span>Lần {caughtCallCount}</span>
-                </span>
-              )}
+              <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-indigo-950 text-indigo-200 border border-indigo-400/50 font-black">
+                <span>✓ Gọi 1 lần duy nhất (Còn {uncalledCount} bạn chưa gọi)</span>
+              </span>
             </div>
           </div>
         ) : (
@@ -999,11 +1101,11 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
             <div className="text-xs sm:text-sm font-extrabold text-slate-200 truncate">
               {isRacing ? (
                 <span className="text-amber-300 font-black">
-                  🌊 Các chú vịt đang bơi dưới nước bứt tốc về đích... Chú vịt nào cán đích trước sẽ được chọn!
+                  🌊 Các chú vịt chưa gọi đang bơi đua về đích... Chú vịt nào cán đích trước sẽ được chọn!
                 </span>
               ) : (
                 <>
-                  Bấm <span className="text-amber-300 font-black">"Gọi tên (Bắt đầu đua vịt)"</span> để các chú vịt 3D bơi về đích chọn học sinh
+                  Bấm <span className="text-amber-300 font-black">"Gọi tên"</span> để gọi học sinh tiếp theo (Mỗi học sinh chỉ gọi 1 lần)
                 </>
               )}
             </div>
@@ -1012,7 +1114,9 @@ export const ChickPickerArena: React.FC<ChickPickerArenaProps> = ({
 
         <div className="hidden sm:flex items-center gap-1 text-[10px] text-cyan-200 font-semibold shrink-0">
           <Users className="w-3.5 h-3.5 text-cyan-400" />
-          <span>{ducks.length} chú vịt 3D (Ngẫu nhiên)</span>
+          <span>
+            Chưa gọi: {uncalledCount}/{totalUniqueStudents} • Đã gọi: {calledCount}
+          </span>
         </div>
       </div>
     </div>

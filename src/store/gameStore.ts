@@ -246,6 +246,7 @@ interface GameStoreState {
   closeSettings: () => void;
 
   selectStudentToAnswer: (studentName: string, racerIndex?: number) => void;
+  resetCalledStudents: () => void;
   setCurrentRacerIndex: (racerIndex: number) => void;
 
   setupRace: (config: RaceSetupConfig, generatedQuestions: Question[]) => void;
@@ -346,15 +347,23 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   selectStudentToAnswer: (studentName, racerIndex) => {
     set((state) => {
       const normKey = normalizeEntityKey(studentName);
+      // Mỗi học sinh chỉ được gọi 1 lần duy nhất (không gọi lặp lại nhiều lần)
       const nextCalls = {
         ...state.studentCallCounts,
-        [normKey]: (state.studentCallCounts[normKey] || 0) + 1,
+        [normKey]: 1,
       };
       return {
         selectedStudentName: studentName,
         currentRacerIndex: typeof racerIndex === 'number' ? racerIndex : state.currentRacerIndex,
         studentCallCounts: nextCalls,
       };
+    });
+  },
+
+  resetCalledStudents: () => {
+    set({
+      studentCallCounts: {},
+      selectedStudentName: null,
     });
   },
 
@@ -1332,20 +1341,36 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       weekNumber: sq.weekNumber || 1,
       lessonTitle: sq.lessonTitle.toUpperCase(),
       subject: sq.subject,
+      grade: sq.grade || undefined,
       description: `BÀI HỌC: ${sq.lessonTitle.toUpperCase()}`,
       questions: sanitizeStoredQuestions(sq.questions),
+      lessonSummary: sq.lessonSummary,
       createdAt: sq.savedAt,
     }));
+
+    const convertedWithQuestions = convertedQuizzes.filter((q) => q.questions.length > 0);
 
     const rawRestoredQuiz =
       lastSession?.currentQuiz && lastSession.currentQuiz.questions?.length > 0
         ? lastSession.currentQuiz
-        : convertedQuizzes[0] || state.currentQuiz;
+        : convertedWithQuestions[0] || convertedQuizzes[0] || state.currentQuiz;
+
+    const matchedSavedForRestored = rawRestoredQuiz
+      ? convertedQuizzes.find(
+          (cq) =>
+            cq.lessonTitle.toUpperCase() === rawRestoredQuiz.lessonTitle?.toUpperCase() ||
+            cq.weekNumber === rawRestoredQuiz.weekNumber
+        )
+      : undefined;
 
     const restoredQuiz = rawRestoredQuiz
       ? {
           ...rawRestoredQuiz,
           questions: sanitizeStoredQuestions(rawRestoredQuiz.questions),
+          lessonSummary:
+            rawRestoredQuiz.lessonSummary ||
+            lastSession?.lessonSummary ||
+            matchedSavedForRestored?.lessonSummary,
         }
       : null;
 

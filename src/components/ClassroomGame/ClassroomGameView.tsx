@@ -30,6 +30,10 @@ import {
 import {
   saveQuizForLessonAndClass,
   deleteSavedQuizForLesson,
+  saveLessonSummaryForLessonAndClass,
+  deleteSavedLessonSummaryForLesson,
+  findSavedQuizForLesson,
+  findGradeGroupForClass,
   getActiveClassId,
   extractGradeFromClass,
 } from '../../services/classroomStorageService';
@@ -63,6 +67,7 @@ export const ClassroomGameView: React.FC = () => {
     closeSetup,
     setViewMode,
     selectStudentToAnswer,
+    resetCalledStudents,
     setCurrentRacerIndex,
     setCurrentQuiz,
     setupRace,
@@ -79,8 +84,31 @@ export const ClassroomGameView: React.FC = () => {
   const [isSummarizingIdle, setIsSummarizingIdle] = useState(false);
   const [isSpeakingIdleSummary, setIsSpeakingIdleSummary] = useState(false);
   const [localSummary, setLocalSummary] = useState<LessonSummaryData | null>(null);
+  const [summarySavedRevision, setSummarySavedRevision] = useState(0);
 
-  const activeLessonSummary = currentQuiz?.lessonSummary || localSummary;
+  const classIdForLookup = currentClass?.id || getActiveClassId() || 'class-active';
+  const savedRecordForCurrentLesson = React.useMemo(() => {
+    void summarySavedRevision;
+    if (!currentQuiz?.lessonTitle && !selectedWeek) return null;
+    return findSavedQuizForLesson(
+      classIdForLookup,
+      currentQuiz?.lessonTitle || '',
+      currentClass?.name,
+      selectedWeek,
+      currentQuiz?.subject
+    );
+  }, [
+    classIdForLookup,
+    currentQuiz?.lessonTitle,
+    currentQuiz?.subject,
+    currentClass?.name,
+    selectedWeek,
+    summarySavedRevision,
+  ]);
+
+  const activeLessonSummary =
+    currentQuiz?.lessonSummary || localSummary || savedRecordForCurrentLesson?.lessonSummary || null;
+  const hasSavedSummaryInStorage = Boolean(savedRecordForCurrentLesson?.lessonSummary);
 
   const handleSaveCurrentQuiz = () => {
     if (!currentQuiz || !currentQuiz.questions || currentQuiz.questions.length === 0) {
@@ -99,6 +127,7 @@ export const ClassroomGameView: React.FC = () => {
       undefined,
       activeLessonSummary || undefined
     );
+    setSummarySavedRevision((v) => v + 1);
     setQuizToast({ text: res.message, type: 'success' });
     setTimeout(() => setQuizToast(null), 4500);
   };
@@ -114,7 +143,64 @@ export const ClassroomGameView: React.FC = () => {
       selectedWeek,
       currentQuiz.subject
     );
+    setSummarySavedRevision((v) => v + 1);
     setQuizToast({ text: res.message, type: res.success ? 'info' : 'info' });
+    setTimeout(() => setQuizToast(null), 4500);
+  };
+
+  const handleSaveCurrentLessonSummary = () => {
+    if (!activeLessonSummary) return;
+    const classId = currentClass?.id || getActiveClassId() || 'class-active';
+    const matchedGrp = findGradeGroupForClass(classId, currentClass?.name);
+    const upperTitle = (
+      activeLessonSummary.lessonTitle ||
+      currentQuiz?.lessonTitle ||
+      'BÀI HỌC'
+    ).toUpperCase();
+    const res = saveLessonSummaryForLessonAndClass(
+      classId,
+      upperTitle,
+      activeLessonSummary,
+      currentQuiz?.subject || activeLessonSummary.subject || 'Kỹ năng số',
+      upperTitle,
+      selectedWeek,
+      currentClass?.name,
+      matchedGrp?.gradeId
+    );
+    if (currentQuiz) {
+      setCurrentQuiz({
+        ...currentQuiz,
+        lessonSummary: activeLessonSummary,
+      });
+    }
+    setSummarySavedRevision((v) => v + 1);
+    setQuizToast({ text: res.message, type: res.success ? 'success' : 'info' });
+    setTimeout(() => setQuizToast(null), 4500);
+  };
+
+  const handleDeleteCurrentSavedLessonSummary = () => {
+    const targetTitle =
+      activeLessonSummary?.lessonTitle || currentQuiz?.lessonTitle || '';
+    if (!targetTitle && !selectedWeek) return;
+    const classId = currentClass?.id || getActiveClassId() || 'class-active';
+    const matchedGrp = findGradeGroupForClass(classId, currentClass?.name);
+    const res = deleteSavedLessonSummaryForLesson(
+      classId,
+      targetTitle,
+      currentClass?.name,
+      selectedWeek,
+      currentQuiz?.subject || activeLessonSummary?.subject,
+      matchedGrp?.gradeId
+    );
+    setLocalSummary(null);
+    if (currentQuiz && currentQuiz.lessonSummary) {
+      setCurrentQuiz({
+        ...currentQuiz,
+        lessonSummary: undefined,
+      });
+    }
+    setSummarySavedRevision((v) => v + 1);
+    setQuizToast({ text: res.message, type: 'info' });
     setTimeout(() => setQuizToast(null), 4500);
   };
 
@@ -436,6 +522,7 @@ export const ClassroomGameView: React.FC = () => {
                 selectStudentToAnswer(studentName, racerIdx)
               }
               onSelectTeamFilter={(racerIdx) => setCurrentRacerIndex(racerIdx)}
+              onResetCalledStudents={resetCalledStudents}
             />
           </div>
 
@@ -449,7 +536,7 @@ export const ClassroomGameView: React.FC = () => {
           </div>
         </div>
 
-        {/* Idle Welcome Overlay before game starts (Có chức năng Tóm tắt nội dung trọng tâm bài học đặt ngay phía trên Bắt đầu trò chơi) */}
+        {/* Idle Welcome Overlay before game starts (Có chức năng Tóm tắt nội dung trọng tâm bài học + Lưu để sử dụng những lần sau đặt ngay phía trên Bắt đầu trò chơi) */}
         {gameState === 'idle' && (
           <div className="absolute inset-0 z-30 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 overflow-y-auto">
             <div className="bg-slate-900/95 border-2 border-amber-400 rounded-3xl p-4 sm:p-6 max-w-2xl w-full text-center text-white shadow-2xl animate-in zoom-in-95 duration-200 max-h-[92dvh] overflow-y-auto space-y-3">
@@ -463,7 +550,7 @@ export const ClassroomGameView: React.FC = () => {
                 </h3>
               </div>
 
-              {/* CHỨC NĂNG TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC (MỨC ĐỘ TRUNG BÌNH - ĐẦY ĐỦ 100% KIẾN THỨC) ĐẶT NGAY PHÍA TRÊN BẮT ĐẦU TRÒ CHƠI */}
+              {/* CHỨC NĂNG TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC (MỨC ĐỘ TRUNG BÌNH - ĐẦY ĐỦ 100% KIẾN THỨC - CÓ LƯU DÙNG LẦN SAU) ĐẶT NGAY PHÍA TRÊN BẮT ĐẦU TRÒ CHƠI */}
               <div className="bg-gradient-to-br from-emerald-950/90 via-teal-950/85 to-slate-900 border-2 border-emerald-400/80 rounded-2xl p-3 sm:p-3.5 text-left space-y-2 shadow-lg">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
@@ -471,11 +558,16 @@ export const ClassroomGameView: React.FC = () => {
                       📖
                     </div>
                     <div className="min-w-0">
-                      <div className="text-xs font-black text-emerald-300 uppercase">
-                        TÓM TẮT TRỌNG TÂM BÀI HỌC (MỨC TRUNG BÌNH • ĐẦY ĐỦ 100% KIẾN THỨC)
+                      <div className="text-xs font-black text-emerald-300 uppercase flex items-center gap-1.5 flex-wrap">
+                        <span>TÓM TẮT TRỌNG TÂM BÀI HỌC (MỨC TRUNG BÌNH • ĐẦY ĐỦ 100% KIẾN THỨC)</span>
+                        {hasSavedSummaryInStorage && (
+                          <span className="bg-amber-400 text-slate-950 px-2 py-0.5 rounded-md text-[10px] font-black">
+                            ★ ĐÃ LƯU DÙNG LẦN SAU
+                          </span>
+                        )}
                       </div>
                       <div className="text-[10px] text-emerald-100/80">
-                        Độ dài trung bình vừa phải, đảm bảo đầy đủ mọi kiến thức trọng tâm không bỏ sót và phát âm thanh chuẩn
+                        Độ dài trung bình vừa phải, đảm bảo đầy đủ mọi kiến thức trọng tâm không bỏ sót và có chức năng lưu sử dụng cho những lần sau
                       </div>
                     </div>
                   </div>
@@ -496,34 +588,58 @@ export const ClassroomGameView: React.FC = () => {
                         <>
                           <BookOpen className="w-3.5 h-3.5" />
                           <span>
-                            {activeLessonSummary ? 'Tóm tắt & Đọc lại' : 'Tóm tắt trọng tâm bài học'}
+                            {activeLessonSummary ? 'Tóm tắt mới bằng AI' : 'Tóm tắt trọng tâm bài học'}
                           </span>
                         </>
                       )}
                     </button>
 
                     {activeLessonSummary && (
-                      <button
-                        type="button"
-                        onClick={handleToggleIdleSummaryAudio}
-                        className={`px-2.5 py-1.5 rounded-xl font-black text-xs flex items-center gap-1 cursor-pointer border shadow ${
-                          isSpeakingIdleSummary
-                            ? 'bg-amber-400 text-slate-950 border-white animate-pulse'
-                            : 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-400'
-                        }`}
-                      >
-                        {isSpeakingIdleSummary ? (
-                          <>
-                            <VolumeX className="w-3.5 h-3.5" />
-                            <span>Dừng đọc</span>
-                          </>
-                        ) : (
-                          <>
-                            <Volume2 className="w-3.5 h-3.5" />
-                            <span>Nghe đọc tóm tắt</span>
-                          </>
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleToggleIdleSummaryAudio}
+                          className={`px-2.5 py-1.5 rounded-xl font-black text-xs flex items-center gap-1 cursor-pointer border shadow ${
+                            isSpeakingIdleSummary
+                              ? 'bg-amber-400 text-slate-950 border-white animate-pulse'
+                              : 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-400'
+                          }`}
+                        >
+                          {isSpeakingIdleSummary ? (
+                            <>
+                              <VolumeX className="w-3.5 h-3.5" />
+                              <span>Dừng đọc</span>
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="w-3.5 h-3.5" />
+                              <span>Nghe đọc tóm tắt</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleSaveCurrentLessonSummary}
+                          title="Lưu bản tóm tắt bài học này để những lần sau tự động mở lại sử dụng ngay"
+                          className="px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center gap-1 cursor-pointer shadow"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>💾 Lưu tóm tắt để dùng lần sau</span>
+                        </button>
+
+                        {hasSavedSummaryInStorage && (
+                          <button
+                            type="button"
+                            onClick={handleDeleteCurrentSavedLessonSummary}
+                            title="Xóa bản tóm tắt bài học đã lưu"
+                            className="px-2 py-1.5 rounded-xl bg-rose-900/90 hover:bg-rose-800 border border-rose-500/60 text-rose-200 font-bold text-xs flex items-center gap-1 cursor-pointer shadow"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Xóa tóm tắt đã lưu</span>
+                          </button>
                         )}
-                      </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -572,7 +688,7 @@ export const ClassroomGameView: React.FC = () => {
                   </div>
                 ) : (
                   <div className="text-[11px] text-slate-300 bg-slate-950/60 border border-slate-800 rounded-xl p-2">
-                    Bấm <strong>"Tóm tắt trọng tâm bài học"</strong> để AI tóm tắt ở <strong>mức độ trung bình</strong> (đảm bảo đầy đủ 100% nội dung kiến thức, không bỏ sót kiến thức nào) và phát âm thanh trước khi bắt đầu trò chơi.
+                    Bấm <strong>"Tóm tắt trọng tâm bài học"</strong> để AI tóm tắt ở <strong>mức độ trung bình</strong> (đảm bảo đầy đủ 100% nội dung kiến thức, không bỏ sót kiến thức nào), phát âm thanh và bấm <strong>"💾 Lưu tóm tắt để dùng lần sau"</strong> giống như lưu bộ câu hỏi.
                   </div>
                 )}
               </div>

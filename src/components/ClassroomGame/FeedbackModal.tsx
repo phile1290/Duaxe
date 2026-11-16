@@ -101,13 +101,6 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({
                 <span className="text-emerald-300">• Đã hoàn thành câu cuối!</span>
               )}
             </div>
-
-            {studentCallCount > 1 && (
-              <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-900/90 border border-indigo-400/50 text-[11px] font-black text-indigo-200">
-                <Shuffle className="w-3 h-3" />
-                <span>Gọi ngẫu nhiên lần {studentCallCount}</span>
-              </div>
-            )}
           </div>
 
           {/* Animated Icon */}

@@ -1161,9 +1161,11 @@ export function getAllSavedQuizzesForClass(
   const targetSubjKey = subject !== undefined ? normalizeSubjectKey(subject) : '';
 
   const isQuizMatchingScopeAndSubject = (quiz: SavedLessonQuiz): boolean => {
-    if (!quiz || !quiz.questions || quiz.questions.length === 0) return false;
+    const hasQuestions = Boolean(quiz && Array.isArray(quiz.questions) && quiz.questions.length > 0);
+    const hasSummary = Boolean(quiz && quiz.lessonSummary && quiz.lessonSummary.lessonTitle);
+    if (!hasQuestions && !hasSummary) return false;
 
-    // 1. Kiểm tra MÔN HỌC nghiêm ngặt: Nếu đang chọn môn học cụ thể, chỉ lấy đúng bộ câu hỏi của môn học đó!
+    // 1. Kiểm tra MÔN HỌC nghiêm ngặt: Nếu đang chọn môn học cụ thể, chỉ lấy đúng bộ câu hỏi / tóm tắt của môn học đó!
     if (subject !== undefined) {
       const quizSubjKey = quiz.normalizedSubject || normalizeSubjectKey(quiz.subject);
       if (!targetSubjKey || quizSubjKey !== targetSubjKey) {
@@ -1183,7 +1185,7 @@ export function getAllSavedQuizzesForClass(
       return false;
     } else {
       // Nếu lớp hiện tại CHƯA gán vào Khối lớp nào đã khai báo:
-      // Không lấy các bộ câu hỏi đã gắn cứng vào một Khối lớp khác
+      // Không lấy các bộ câu hỏi / tóm tắt đã gắn cứng vào một Khối lớp khác
       if (quiz.gradeGroupId) {
         return false;
       }
@@ -1200,10 +1202,24 @@ export function getAllSavedQuizzesForClass(
     for (const [k, v] of Object.entries(source)) {
       if (!isQuizMatchingScopeAndSubject(v)) continue;
       const existing = merged[k];
+      const nextQuestions =
+        Array.isArray(v.questions) && v.questions.length > 0
+          ? sanitizeStoredQuestions(v.questions)
+          : existing?.questions || [];
+      const nextSummary = v.lessonSummary || existing?.lessonSummary;
       if (!existing || (v.savedAt && (!existing.savedAt || v.savedAt >= existing.savedAt))) {
         merged[k] = {
+          ...existing,
           ...v,
-          questions: sanitizeStoredQuestions(v.questions),
+          questions: nextQuestions,
+          lessonSummary: nextSummary,
+        };
+      } else if (existing) {
+        merged[k] = {
+          ...existing,
+          questions:
+            existing.questions && existing.questions.length > 0 ? existing.questions : nextQuestions,
+          lessonSummary: existing.lessonSummary || nextSummary,
         };
       }
     }
@@ -1275,7 +1291,7 @@ export function getAllSavedQuizzesForClass(
 }
 
 /**
- * Lấy danh sách các bộ câu hỏi duy nhất đã lưu của đúng (Khối lớp + Môn học) hiện tại
+ * Lấy danh sách các bộ câu hỏi & bản tóm tắt bài học duy nhất đã lưu của đúng (Khối lớp + Môn học) hiện tại
  */
 export function getUniqueSavedQuizzesForGrade(
   classId?: string,
@@ -1287,12 +1303,32 @@ export function getUniqueSavedQuizzesForGrade(
   const byTitleWeekSubject = new Map<string, SavedLessonQuiz>();
 
   for (const quiz of Object.values(allMap)) {
-    if (!quiz || !quiz.questions || quiz.questions.length === 0) continue;
+    const hasQuestions = Boolean(quiz && Array.isArray(quiz.questions) && quiz.questions.length > 0);
+    const hasSummary = Boolean(quiz && quiz.lessonSummary && quiz.lessonSummary.lessonTitle);
+    if (!hasQuestions && !hasSummary) continue;
+
     const subjKey = quiz.normalizedSubject || normalizeSubjectKey(quiz.subject);
     const uniqueId = `${subjKey}__${normalizeLessonKey(quiz.lessonTitle)}__w${quiz.weekNumber || 0}`;
     const existing = byTitleWeekSubject.get(uniqueId);
     if (!existing || (quiz.savedAt && (!existing.savedAt || quiz.savedAt >= existing.savedAt))) {
-      byTitleWeekSubject.set(uniqueId, quiz);
+      byTitleWeekSubject.set(uniqueId, {
+        ...existing,
+        ...quiz,
+        questions:
+          Array.isArray(quiz.questions) && quiz.questions.length > 0
+            ? quiz.questions
+            : existing?.questions || [],
+        lessonSummary: quiz.lessonSummary || existing?.lessonSummary,
+      });
+    } else if (existing) {
+      byTitleWeekSubject.set(uniqueId, {
+        ...existing,
+        questions:
+          existing.questions && existing.questions.length > 0
+            ? existing.questions
+            : quiz.questions || [],
+        lessonSummary: existing.lessonSummary || quiz.lessonSummary,
+      });
     }
   }
 
@@ -1302,7 +1338,7 @@ export function getUniqueSavedQuizzesForGrade(
 }
 
 /**
- * Lưu bộ câu hỏi thẳng vào KHỐI LỚP (VD: Khối lớp 3) và MÔN HỌC (VD: Tin học / Công nghệ / Kỹ năng số / Trí tuệ nhân tạo),
+ * Lưu bộ câu hỏi (và bản tóm tắt bài học nếu có) thẳng vào KHỐI LỚP (VD: Khối lớp 3) và MÔN HỌC,
  * giúp tất cả các lớp thuộc Khối lớp đó (3A, 3B, 3C...) dùng chung chính xác tuyệt đối theo từng môn học!
  */
 export function saveQuizForLessonAndClass(
@@ -1342,6 +1378,17 @@ export function saveQuizForLessonAndClass(
     effectiveClassId
   );
 
+  // Kiểm tra xem trước đó bài học này đã có lưu bản tóm tắt bài học chưa để giữ lại nếu chưa truyền mới
+  const existingSaved = findSavedQuizForLesson(
+    effectiveClassId,
+    lessonTitle,
+    resolvedClassName,
+    weekNumber,
+    cleanSubject,
+    explicitGradeGroupId
+  );
+  const resolvedSummary = lessonSummary || existingSaved?.lessonSummary || undefined;
+
   try {
     const sanitizedQuestions = sanitizeStoredQuestions(questions);
     const quizEntry: SavedLessonQuiz = {
@@ -1355,7 +1402,7 @@ export function saveQuizForLessonAndClass(
       gradeGroupName: matchedGradeGroup?.gradeName,
       sourceClassName: resolvedClassName || undefined,
       questions: sanitizedQuestions,
-      lessonSummary: lessonSummary || undefined,
+      lessonSummary: resolvedSummary,
       savedAt: new Date().toISOString(),
     };
 
@@ -1451,9 +1498,11 @@ export function saveQuizForLessonAndClass(
       ? ` vào Khối ${gradeNum} (Môn ${cleanSubject})`
       : ` (Môn ${cleanSubject})`;
 
+    const summaryNote = resolvedSummary ? ' (kèm bản tóm tắt bài học)' : '';
+
     return {
       success: true,
-      message: `Đã lưu vĩnh viễn bộ ${questions.length} câu hỏi bài "${upperLessonTitle}"${scopeLabel}!`,
+      message: `Đã lưu vĩnh viễn bộ ${questions.length} câu hỏi${summaryNote} bài "${upperLessonTitle}"${scopeLabel}!`,
     };
   } catch (err: any) {
     console.error('Error saving quiz for lesson:', err);
@@ -1462,7 +1511,368 @@ export function saveQuizForLessonAndClass(
 }
 
 /**
- * Tìm bộ câu hỏi đã lưu theo đúng (KHỐI LỚP + MÔN HỌC + Tên bài học / Tuần học).
+ * Lưu riêng hoặc cập nhật BẢN TÓM TẮT NỘI DUNG BÀI HỌC vào KHỐI LỚP / LỚP HỌC và MÔN HỌC
+ * để sử dụng lại cho những lần sau giống như chức năng lưu bộ câu hỏi khi bắt đầu trò chơi!
+ */
+export function saveLessonSummaryForLessonAndClass(
+  classId: string,
+  lessonTitle: string,
+  lessonSummary: LessonSummaryData,
+  subject = 'Tin học',
+  inputKey?: string,
+  weekNumber?: number,
+  className?: string,
+  explicitGradeGroupId?: string
+): { success: boolean; message: string; savedEntry?: SavedLessonQuiz } {
+  const effectiveTitle = (lessonSummary?.lessonTitle || lessonTitle || '').trim();
+  if (!effectiveTitle || !lessonSummary) {
+    return { success: false, message: 'Dữ liệu tóm tắt bài học hoặc tên bài không hợp lệ để lưu' };
+  }
+
+  const effectiveClassId = classId || getActiveClassId() || `class-${Date.now()}`;
+  const upperLessonTitle = effectiveTitle.toUpperCase();
+  const cleanSubject = (lessonSummary.subject || subject || 'Tin học').trim();
+  const subjKey = normalizeSubjectKey(cleanSubject);
+  const normKey = normalizeLessonKey(inputKey || lessonTitle || effectiveTitle);
+  const fullNormKey = normalizeLessonKey(upperLessonTitle);
+  const weekKey = weekNumber ? `tuan_${weekNumber}` : '';
+
+  const classes = getSavedClassesFromLocalStorage();
+  const sourceClassObj = classes.find((c) => c.classId === effectiveClassId);
+  const resolvedClassName = className?.trim() || sourceClassObj?.className || '';
+
+  const matchedGradeGroup = findGradeGroupForClass(
+    effectiveClassId,
+    resolvedClassName,
+    explicitGradeGroupId
+  );
+  const gradeNum = extractGradeFromClass(
+    matchedGradeGroup?.gradeName || resolvedClassName,
+    effectiveClassId
+  );
+
+  // Giữ nguyên bộ câu hỏi đã lưu của bài học này (nếu đã tạo và lưu trước đó)
+  const existingSaved = findSavedQuizForLesson(
+    effectiveClassId,
+    inputKey || lessonTitle || effectiveTitle,
+    resolvedClassName,
+    weekNumber,
+    cleanSubject,
+    explicitGradeGroupId
+  );
+  const preservedQuestions =
+    existingSaved?.questions && existingSaved.questions.length > 0
+      ? sanitizeStoredQuestions(existingSaved.questions)
+      : [];
+
+  try {
+    const normalizedSummary: LessonSummaryData = {
+      ...lessonSummary,
+      lessonTitle: upperLessonTitle,
+      subject: cleanSubject,
+      grade: gradeNum || lessonSummary.grade,
+    };
+
+    const quizEntry: SavedLessonQuiz = {
+      lessonTitle: upperLessonTitle,
+      normalizedKey: normKey || fullNormKey,
+      subject: cleanSubject,
+      normalizedSubject: subjKey,
+      weekNumber,
+      grade: gradeNum,
+      gradeGroupId: matchedGradeGroup?.gradeId,
+      gradeGroupName: matchedGradeGroup?.gradeName,
+      sourceClassName: resolvedClassName || undefined,
+      questions: preservedQuestions,
+      lessonSummary: normalizedSummary,
+      savedAt: new Date().toISOString(),
+    };
+
+    const keyPrefix = subjKey ? `${subjKey}__` : '';
+    const assignKeys = (targetMap: Record<string, SavedLessonQuiz>) => {
+      const mergeIntoKey = (mapKey: string) => {
+        const prev = targetMap[mapKey];
+        targetMap[mapKey] = {
+          ...quizEntry,
+          questions:
+            quizEntry.questions.length > 0
+              ? quizEntry.questions
+              : prev?.questions
+              ? sanitizeStoredQuestions(prev.questions)
+              : [],
+        };
+      };
+      if (normKey) mergeIntoKey(`${keyPrefix}${normKey}`);
+      if (fullNormKey && fullNormKey !== normKey) {
+        mergeIntoKey(`${keyPrefix}${fullNormKey}`);
+      }
+      if (weekKey) {
+        mergeIntoKey(`${keyPrefix}${weekKey}`);
+      }
+    };
+
+    // 1. Lưu vào Kho của Khối lớp đã khai báo (VD: Khối lớp 3 -> dùng chung cho 3A, 3B, 3C)
+    if (matchedGradeGroup) {
+      let groupQuizzes: Record<string, SavedLessonQuiz> = {};
+      const grpKey = `${LOCAL_STORAGE_QUIZZES_KEY}_GRADEGROUP_${matchedGradeGroup.gradeId}`;
+      try {
+        const rawGroup = localStorage.getItem(grpKey);
+        if (rawGroup) groupQuizzes = JSON.parse(rawGroup);
+      } catch {}
+      assignKeys(groupQuizzes);
+      setPersistentItem(grpKey, JSON.stringify(groupQuizzes));
+    }
+
+    // 2. Lưu cho classId hiện tại
+    let currentClsQuizzes: Record<string, SavedLessonQuiz> = {};
+    const clsQuizKey = `${LOCAL_STORAGE_QUIZZES_KEY}_${effectiveClassId}`;
+    try {
+      const rawCurrent = localStorage.getItem(clsQuizKey);
+      if (rawCurrent) currentClsQuizzes = JSON.parse(rawCurrent);
+    } catch {}
+    assignKeys(currentClsQuizzes);
+    setPersistentItem(clsQuizKey, JSON.stringify(currentClsQuizzes));
+
+    // 3. Lưu vào Kho theo số Khối (nếu có)
+    if (gradeNum !== null) {
+      let gradeQuizzes: Record<string, SavedLessonQuiz> = {};
+      const numGradeKey = `${LOCAL_STORAGE_QUIZZES_KEY}_GRADE_${gradeNum}`;
+      try {
+        const rawGrade = localStorage.getItem(numGradeKey);
+        if (rawGrade) gradeQuizzes = JSON.parse(rawGrade);
+      } catch {}
+      assignKeys(gradeQuizzes);
+      setPersistentItem(numGradeKey, JSON.stringify(gradeQuizzes));
+    }
+
+    // 4. Đồng bộ cho tất cả các lớp thuộc cùng Khối lớp (VD: 3A, 3B, 3C trong Khối lớp 3)
+    let updatedClasses = false;
+    classes.forEach((cls) => {
+      const isSameClass = cls.classId === effectiveClassId;
+      const isMemberOfGradeGroup =
+        matchedGradeGroup !== null &&
+        (matchedGradeGroup.classIds.includes(cls.classId) ||
+          cls.gradeGroupId === matchedGradeGroup.gradeId);
+      const clsGrade = extractGradeFromClass(cls.className, cls.classId);
+      const isSameNumericGrade =
+        !matchedGradeGroup && !cls.gradeGroupId && gradeNum !== null && clsGrade === gradeNum;
+
+      if (isSameClass || isMemberOfGradeGroup || isSameNumericGrade) {
+        if (!cls.savedQuizzes) {
+          cls.savedQuizzes = {};
+        }
+        assignKeys(cls.savedQuizzes);
+
+        if (isSameClass) {
+          cls.lastLessonTitle = upperLessonTitle;
+          if (weekNumber) cls.lastWeek = weekNumber;
+          if (cleanSubject) cls.subject = cleanSubject;
+          cls.updatedAt = new Date().toISOString();
+        } else {
+          try {
+            let siblingQuizzes: Record<string, SavedLessonQuiz> = {};
+            const sibKey = `${LOCAL_STORAGE_QUIZZES_KEY}_${cls.classId}`;
+            const rawSibling = localStorage.getItem(sibKey);
+            if (rawSibling) siblingQuizzes = JSON.parse(rawSibling);
+            assignKeys(siblingQuizzes);
+            setPersistentItem(sibKey, JSON.stringify(siblingQuizzes));
+          } catch {}
+        }
+        updatedClasses = true;
+      }
+    });
+
+    if (updatedClasses) {
+      saveClassesToLocalStorage(classes);
+    }
+
+    // 5. Đồng bộ luôn vào LastSessionSnapshot nếu đang có phiên làm việc
+    try {
+      const lastSnap = getLastSessionSnapshot();
+      if (lastSnap) {
+        saveLastSessionSnapshot({
+          ...lastSnap,
+          lessonSummary: normalizedSummary,
+          currentQuiz: lastSnap.currentQuiz
+            ? {
+                ...lastSnap.currentQuiz,
+                lessonSummary: normalizedSummary,
+              }
+            : undefined,
+        });
+      }
+    } catch {}
+
+    const scopeLabel = matchedGradeGroup
+      ? ` vào "${matchedGradeGroup.gradeName}" (Môn ${cleanSubject})`
+      : gradeNum !== null
+      ? ` vào Khối ${gradeNum} (Môn ${cleanSubject})`
+      : ` (Môn ${cleanSubject})`;
+
+    return {
+      success: true,
+      message: `Đã lưu vĩnh viễn bản tóm tắt bài "${upperLessonTitle}"${scopeLabel} để sử dụng cho những lần sau!`,
+      savedEntry: quizEntry,
+    };
+  } catch (err: any) {
+    console.error('Error saving lesson summary:', err);
+    return {
+      success: false,
+      message: 'Không thể lưu bản tóm tắt bài học: ' + (err?.message || 'Lỗi không xác định'),
+    };
+  }
+}
+
+/**
+ * Xóa bản tóm tắt bài học đã lưu của bài học trong phạm vi (Khối lớp + Môn học) hiện tại
+ * (Nếu bài học có lưu kèm bộ câu hỏi thì giữ nguyên bộ câu hỏi, chỉ xóa phần tóm tắt)
+ */
+export function deleteSavedLessonSummaryForLesson(
+  classId: string,
+  lessonTitle: string,
+  className?: string,
+  weekNumber?: number,
+  subject?: string,
+  explicitGradeGroupId?: string
+): { success: boolean; message: string } {
+  if (!lessonTitle.trim() && !weekNumber) {
+    return { success: false, message: 'Chưa chọn tên bài học hoặc tuần học để xóa bản tóm tắt!' };
+  }
+
+  const normKey = normalizeLessonKey(lessonTitle);
+  const strippedNorm = normKey.replace(/\s+/g, '');
+  const weekKey = weekNumber ? `tuan_${weekNumber}` : '';
+  const targetSubjKey = subject ? normalizeSubjectKey(subject) : '';
+  const matchedGradeGroup = findGradeGroupForClass(classId, className, explicitGradeGroupId);
+  const gradeNum = extractGradeFromClass(matchedGradeGroup?.gradeName || className, classId);
+
+  try {
+    const targetQuiz = findSavedQuizForLesson(
+      classId,
+      lessonTitle,
+      className,
+      weekNumber,
+      subject,
+      explicitGradeGroupId
+    );
+    const targetTitleNorm = targetQuiz ? normalizeLessonKey(targetQuiz.lessonTitle) : '';
+    const deletedTitle = targetQuiz?.lessonTitle
+      ? targetQuiz.lessonTitle.toUpperCase()
+      : lessonTitle.trim().toUpperCase();
+
+    let removedCount = 0;
+
+    const stripSummaryFromMap = (mapObj?: Record<string, SavedLessonQuiz> | null) => {
+      if (!mapObj) return;
+      for (const [key, val] of Object.entries(mapObj)) {
+        if (!val || !val.lessonSummary) continue;
+        if (targetSubjKey) {
+          const valSubjKey = val.normalizedSubject || normalizeSubjectKey(val.subject);
+          if (valSubjKey && valSubjKey !== targetSubjKey) continue;
+        }
+
+        const cleanKey = key.includes('__') ? key.split('__').slice(1).join('__') : key;
+        const valNorm = normalizeLessonKey(val.lessonTitle || '');
+        const matchByTitle =
+          normKey &&
+          (cleanKey === normKey ||
+            cleanKey.replace(/\s+/g, '') === strippedNorm ||
+            (targetTitleNorm && (cleanKey === targetTitleNorm || valNorm === targetTitleNorm)) ||
+            (normKey.length >= 4 &&
+              (cleanKey.startsWith(normKey + ' ') || valNorm.startsWith(normKey + ' '))));
+        const matchByWeek =
+          !normKey &&
+          weekKey &&
+          (cleanKey === weekKey || (val.weekNumber && val.weekNumber === weekNumber));
+
+        if (matchByTitle || matchByWeek) {
+          if (val.questions && val.questions.length > 0) {
+            delete val.lessonSummary;
+          } else {
+            delete mapObj[key];
+          }
+          removedCount++;
+        }
+      }
+    };
+
+    if (matchedGradeGroup) {
+      const grpKey = `${LOCAL_STORAGE_QUIZZES_KEY}_GRADEGROUP_${matchedGradeGroup.gradeId}`;
+      const rawGroup = localStorage.getItem(grpKey);
+      if (rawGroup) {
+        const parsedGroup = JSON.parse(rawGroup);
+        stripSummaryFromMap(parsedGroup);
+        setPersistentItem(grpKey, JSON.stringify(parsedGroup), true);
+      }
+    }
+
+    if (classId) {
+      const clsKey = `${LOCAL_STORAGE_QUIZZES_KEY}_${classId}`;
+      const raw = localStorage.getItem(clsKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        stripSummaryFromMap(parsed);
+        setPersistentItem(clsKey, JSON.stringify(parsed), true);
+      }
+    }
+
+    if (gradeNum !== null) {
+      const numKey = `${LOCAL_STORAGE_QUIZZES_KEY}_GRADE_${gradeNum}`;
+      const rawGrade = localStorage.getItem(numKey);
+      if (rawGrade) {
+        const parsedGrade = JSON.parse(rawGrade);
+        stripSummaryFromMap(parsedGrade);
+        setPersistentItem(numKey, JSON.stringify(parsedGrade), true);
+      }
+    }
+
+    const classes = getSavedClassesFromLocalStorage();
+    classes.forEach((cls) => {
+      const isMember =
+        matchedGradeGroup !== null &&
+        (matchedGradeGroup.classIds.includes(cls.classId) ||
+          cls.gradeGroupId === matchedGradeGroup.gradeId);
+      const clsGrade = extractGradeFromClass(cls.className, cls.classId);
+      if (
+        cls.classId === classId ||
+        isMember ||
+        (!matchedGradeGroup && gradeNum !== null && clsGrade === gradeNum)
+      ) {
+        stripSummaryFromMap(cls.savedQuizzes);
+        try {
+          const sibKey = `${LOCAL_STORAGE_QUIZZES_KEY}_${cls.classId}`;
+          const rawCls = localStorage.getItem(sibKey);
+          if (rawCls) {
+            const parsedCls = JSON.parse(rawCls);
+            stripSummaryFromMap(parsedCls);
+            setPersistentItem(sibKey, JSON.stringify(parsedCls), true);
+          }
+        } catch {}
+      }
+    });
+    saveClassesToLocalStorage(classes, true);
+
+    if (removedCount > 0) {
+      return {
+        success: true,
+        message: `Đã xóa bản tóm tắt đã lưu của bài "${deletedTitle}"${subject ? ` (Môn ${subject})` : ''}!`,
+      };
+    }
+
+    return {
+      success: false,
+      message: `Không tìm thấy bản tóm tắt đã lưu nào cho bài "${deletedTitle}".`,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      message: 'Lỗi khi xóa bản tóm tắt: ' + (err?.message || 'Không xác định'),
+    };
+  }
+}
+
+/**
+ * Tìm bộ câu hỏi / bản tóm tắt đã lưu theo đúng (KHỐI LỚP + MÔN HỌC + Tên bài học / Tuần học).
  * Đảm bảo khi chuyển sang Khối lớp khác hoặc Môn học khác sẽ KHÔNG hiển thị kết quả của môn học khác!
  */
 export function findSavedQuizForLesson(
