@@ -459,22 +459,23 @@ Nhiệm vụ của bạn:
 
       const effectiveTitle = (resolvedLessonTitleFromToc || lessonTitle || 'BÀI HỌC').trim();
       const summarySystemInstruction = `Bạn là Chuyên gia Giáo dục Tiểu học & THCS hàng đầu tại Việt Nam.
-Nhiệm vụ của bạn là đọc toàn bộ thông tin tên bài học "${effectiveTitle}" (Môn: ${subject}, Khối ${detectedGrade} ${
+Nhiệm vụ của bạn là đọc thông tin bài học "${effectiveTitle}" (Môn: ${subject}, Khối ${detectedGrade} ${
         className ? `- Lớp ${className}` : ''
-      }) và toàn bộ các trang Sách Giáo Khoa đính kèm để TRÍCH XUẤT VÀ TÓM TẮT ĐẦY ĐỦ TẤT CẢ CÁC NỘI DUNG TRỌNG TÂM CỦA BÀI HỌC.
+      }) và các trang Sách Giáo Khoa đính kèm để TÓM TẮT CÔ ĐỌNG, NGẮN GỌN NHỮNG NỘI DUNG TRỌNG TÂM NHẤT NHẰM BAO QUÁT ĐÚNG YÊU CẦU CẦN ĐẠT CỦA BÀI HỌC.
 
 YÊU CẦU BẮT BUỘC TUYỆT ĐỐI:
-1. BÁM SÁT 100% NỘI DUNG BÀI HỌC TRONG SÁCH GIÁO KHOA & THÔNG TIN NGƯỜI DÙNG CUNG CẤP:
-   - Giữ đúng tên bài học chính xác viết IN HOA TOÀN BỘ trong trường "lessonTitle" (Ví dụ: "${effectiveTitle.toUpperCase()}").
-2. TRÍCH XUẤT TOÀN DIỆN — TUYỆT ĐỐI KHÔNG BỎ SÓT BẤT KỲ NỘI DUNG HAY MỤC NÀO TRONG BÀI HỌC:
-   - Đọc kỹ từ đầu bài học đến cuối bài học (tất cả các mục 1, 2, 3..., các hoạt động Khởi động, Khám phá, Luyện tập, Vận dụng, hộp Ghi nhớ / Em cần biết).
-   - Liệt kê đầy đủ từng mục vào mảng "sections", mỗi mục gồm:
-     + "heading": Tên mục hoặc chủ đề trọng tâm rõ ràng, đầy đủ (Ví dụ: "1. Khái niệm và ý nghĩa...", "2. Các bước thực hiện...", "3. Lưu ý và vận dụng thực tế...").
-     + "points": Mảng các ý tóm tắt trọng tâm của mục đó. Mỗi ý phải viết thành câu hoàn chỉnh, rõ ràng, chuẩn xác từng chữ, dễ hiểu cho học sinh và phù hợp để đọc thành tiếng bằng giọng nói AI (không dùng ký hiệu viết tắt khó hiểu, không cắt bớt chữ).
-3. "overview": 1-2 câu giới thiệu khái quát mục tiêu và nội dung chính của bài học.
-4. "keyTakeaway": Nội dung cốt lõi / Ghi nhớ trọng tâm quan trọng nhất mà học sinh cần nắm vững sau bài học.`;
+1. NGẮN GỌN, SÚC TÍCH, ĐI THẲNG VÀO TRỌNG TÂM (TUYỆT ĐỐI KHÔNG DÀI DÒNG):
+   - Chỉ chọn lọc những kiến thức cốt lõi nhất để bao quát trọn vẹn "Yêu cầu cần đạt" (Mục tiêu cần đạt) của bài học.
+   - TUYỆT ĐỐI KHÔNG liệt kê dàn trải các tình huống dẫn nhập, không chép lại câu hỏi luyện tập hay diễn giải lan man dài dòng.
+2. CẤU TRÚC TÓM TẮT CÔ ĐỌNG:
+   - "lessonTitle": Tên bài học chính xác viết IN HOA TOÀN BỘ (Ví dụ: "${effectiveTitle.toUpperCase()}").
+   - "overview": 1 câu ngắn gọn (15 - 25 chữ) nêu rõ Yêu cầu cần đạt cốt lõi nhất của bài học.
+   - "sections": Chỉ gồm từ 2 đến tối đa 3 mục trọng tâm nhất của bài học. Mỗi mục gồm:
+     + "heading": Tên mục trọng tâm ngắn gọn (dưới 10 chữ).
+     + "points": Chỉ gồm 1 đến 2 ý cốt lõi nhất của mục đó (mỗi ý là 1 câu ngắn gọn từ 12 - 22 chữ, rõ ràng, dễ nhớ để đọc bằng giọng nói cho học sinh nghe nhanh trước khi chơi).
+   - "keyTakeaway": 1 câu ghi nhớ cốt lõi ngắn gọn (15 - 25 chữ) chốt lại bài học.`;
 
-      const summaryPromptText = `Hãy trích xuất dữ liệu toàn bộ nội dung bài học và tóm tắt đầy đủ các nội dung trọng tâm (không bỏ sót bất kỳ nội dung nào) cho bài học:
+      const summaryPromptText = `Hãy tóm tắt ngắn gọn, súc tích các nội dung trọng tâm bao quát đúng Yêu cầu cần đạt của bài học (tuyệt đối không viết dài dòng):
 - Tên bài học: "${effectiveTitle}"
 - Môn học: ${subject} (Khối ${detectedGrade})
 ${content ? `- Ghi chú bổ sung: ${content}` : ''}
@@ -536,14 +537,18 @@ ${
           parsedSummary.keyTakeaway || ''
         );
         if (Array.isArray(parsedSummary.sections)) {
-          parsedSummary.sections = parsedSummary.sections.map((sec: any) => ({
-            heading: repairTruncatedVietnameseTextServer(sec?.heading || ''),
-            points: Array.isArray(sec?.points)
-              ? sec.points
-                  .map((p: any) => repairTruncatedVietnameseTextServer(String(p || '')))
-                  .filter(Boolean)
-              : [],
-          }));
+          parsedSummary.sections = parsedSummary.sections
+            .slice(0, 3)
+            .map((sec: any) => ({
+              heading: repairTruncatedVietnameseTextServer(sec?.heading || ''),
+              points: Array.isArray(sec?.points)
+                ? sec.points
+                    .slice(0, 2)
+                    .map((p: any) => repairTruncatedVietnameseTextServer(String(p || '')))
+                    .filter(Boolean)
+                : [],
+            }))
+            .filter((sec: any) => sec.heading || sec.points.length > 0);
         }
 
         return res.status(200).json({

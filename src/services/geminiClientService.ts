@@ -728,7 +728,7 @@ export async function summarizeLessonWithGemini(params: {
       resolvedLessonTitleFromToc || params.lessonTitle;
 
     params.onStatusUpdate?.(
-      `AI Gemini (gemini-3-flash-preview) đang trích xuất dữ liệu toàn bộ bài học "${effectiveLessonTitle.toUpperCase()}" và tóm tắt đầy đủ các nội dung trọng tâm...`
+      `AI Gemini (gemini-3-flash-preview) đang tóm tắt ngắn gọn các nội dung trọng tâm bao quát Yêu cầu cần đạt của bài "${effectiveLessonTitle.toUpperCase()}"...`
     );
 
     const response = await fetch('/api/gemini/extract-quiz', {
@@ -769,12 +769,13 @@ export async function summarizeLessonWithGemini(params: {
         grade: params.grade || 4,
         overview: repairTruncatedVietnameseText(String(result.data.overview || '').trim()),
         sections: Array.isArray(result.data.sections)
-          ? result.data.sections.map((sec: any, idx: number) => ({
+          ? result.data.sections.slice(0, 3).map((sec: any, idx: number) => ({
               heading: repairTruncatedVietnameseText(
-                String(sec?.heading || `Nội dung ${idx + 1}`).trim()
+                String(sec?.heading || `Trọng tâm ${idx + 1}`).trim()
               ),
               points: Array.isArray(sec?.points)
                 ? sec.points
+                    .slice(0, 2)
                     .map((pt: any) => repairTruncatedVietnameseText(String(pt || '').trim()))
                     .filter(Boolean)
                 : [],

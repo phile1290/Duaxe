@@ -93,7 +93,7 @@ class SoundSynthesizer {
   }
 
   /**
-   * Chuỗi xử lý âm thanh giọng đọc phòng thu (High-Pass 85Hz + Vocal Presence EQ 2.8kHz + GainNode 3.2x + DynamicsCompressor)
+   * Chuỗi xử lý âm thanh giọng đọc phòng thu (High-Pass 85Hz + Vocal Presence EQ 2.75kHz + GainNode 3.6x + DynamicsCompressor)
    * giúp giọng đọc Tiếng Việt và Tiếng Anh TO, RÕ RÀNG TỪNG ÂM TIẾT, VANG và KHÔNG BỊ RÈ trên mọi thiết bị.
    */
   private getSpeechOutputNode(ctx: AudioContext): AudioNode {
@@ -104,24 +104,24 @@ class SoundSynthesizer {
       highpass.frequency.value = 85;
       highpass.Q.value = 0.7;
 
-      // 2. Tăng cường dải tần số giọng nói (2800Hz +4.5dB) giúp phụ âm và dấu thanh tiếng Việt / tiếng Anh cực kỳ sắc nét
+      // 2. Tăng cường dải tần số giọng nói (2750Hz +5.0dB) giúp phụ âm và dấu thanh tiếng Việt / tiếng Anh cực kỳ sắc nét
       const presenceEQ = ctx.createBiquadFilter();
       presenceEQ.type = 'peaking';
-      presenceEQ.frequency.value = 2800;
+      presenceEQ.frequency.value = 2750;
       presenceEQ.Q.value = 1.0;
-      presenceEQ.gain.value = 4.5;
+      presenceEQ.gain.value = 5.0;
 
-      // 3. Khuếch đại âm lượng giọng đọc lớn 320% (3.2x)
+      // 3. Khuếch đại âm lượng giọng đọc lớn 360% (3.6x)
       const gain = ctx.createGain();
-      gain.gain.value = 3.2;
+      gain.gain.value = 3.6;
 
       // 4. Bộ nén âm lượng thông minh giữ âm thanh luôn to đều và chống vỡ tiếng
       const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -14;
-      compressor.knee.value = 8;
+      compressor.threshold.value = -12;
+      compressor.knee.value = 6;
       compressor.ratio.value = 6;
       compressor.attack.value = 0.002;
-      compressor.release.value = 0.14;
+      compressor.release.value = 0.12;
 
       highpass.connect(presenceEQ);
       presenceEQ.connect(gain);
@@ -176,76 +176,88 @@ class SoundSynthesizer {
   }
 
   /**
-   * Tập hợp từ vựng & thuật ngữ Tiếng Anh CHuyên Biệt (Tin học, Công nghệ, Kỹ năng số, Trí tuệ nhân tạo, Giao tiếp)
-   * Đã loại bỏ hoàn toàn các từ ngắn đồng âm với tiếng Việt (như 'in', 'do', 'so', 'to', 'no', 'an', 'on', 'at', 'up', 'by', 'or', 'am', 'it', 'my', 'me', 'he', 'be', 'can', 'may', 'man', 'long', 'sun', 'pot', 'cat', 'dog', 'bin', 'hi')
-   * để đảm bảo câu tiếng Việt ("máy in", "lý do", "so sánh", "đọc to", "ăn no") KHÔNG BAO GIỜ bị đọc nhầm sang giọng Anh!
+   * Tập hợp từ vựng & thuật ngữ Tiếng Anh CHẮC CHẮN 100% (Tin học, Kỹ năng số, Công nghệ, AI, Giao tiếp)
+   * KHÔNG chứa bất kỳ từ nào trùng với từ thanh ngang Tiếng Việt hay tên riêng Tiếng Việt (như 'lan', 'day', 'say', 'go', 'in', 'do', 'to', 'so', 'no', 'an', 'on')
+   * để đảm bảo câu Tiếng Việt tuyệt đối không bao giờ bị đọc nhầm sang giọng Anh, đồng thời mọi từ Tiếng Anh đều được đọc chuẩn giọng bản xứ (en-US).
    */
   private static readonly KNOWN_ENGLISH_WORDS = new Set<string>([
-    'chatgpt', 'gpt', 'openai', 'youtube', 'youtuber', 'youtubekids', 'google', 'chrome', 'chromium',
-    'microsoft', 'windows', 'window', 'powerpoint', 'word', 'excel', 'access', 'outlook', 'onenote',
-    'onedrive', 'sharepoint', 'scratch', 'python', 'javascript', 'java', 'html', 'css', 'paint',
-    'canva', 'capcut', 'photoshop', 'illustrator', 'premiere', 'audacity', 'unikey', 'vietkey',
-    'telex', 'vni', 'unicode', 'firefox', 'safari', 'edge', 'opera', 'brave', 'explorer', 'internet',
-    'intranet', 'ethernet', 'website', 'websites', 'web', 'webpage', 'browser', 'browsers', 'email',
-    'emails', 'gmail', 'yahoo', 'icloud', 'wifi', 'wireless', 'bluetooth', 'airdrop', 'hotspot',
-    'facebook', 'tiktok', 'instagram', 'messenger', 'whatsapp', 'telegram', 'viber', 'zalo', 'zoom',
-    'teams', 'skype', 'discord', 'twitter', 'linkedin', 'pinterest', 'spotify', 'netflix', 'shopee',
-    'lazada', 'tiki', 'grab', 'gemini', 'copilot', 'claude', 'midjourney', 'dalle', 'sora', 'deepseek',
-    'meta', 'apple', 'samsung', 'sony', 'intel', 'amd', 'nvidia', 'asus', 'acer', 'lenovo', 'dell',
-    'hp', 'canon', 'epson', 'siri', 'alexa', 'cortana', 'bixby', 'chatbot', 'chatbots', 'chat', 'bot',
-    'prompt', 'prompts', 'deepfake', 'algorithm', 'algorithms', 'robot', 'robots', 'robotics', 'drone',
-    'sensor', 'sensors', 'motor', 'autopilot', 'iot', 'smart', 'smartphone', 'smartphones', 'smarthome',
-    'smartwatch', 'smarttv', 'laptop', 'laptops', 'desktop', 'pc', 'macbook', 'imac', 'tablet',
-    'tablets', 'ipad', 'iphone', 'ipod', 'android', 'ios', 'linux', 'ubuntu', 'macos', 'cpu', 'gpu',
-    'ram', 'rom', 'ssd', 'hdd', 'usb', 'hdmi', 'vga', 'led', 'lcd', 'oled', 'lan', 'wan', 'wlan',
-    'modem', 'router', 'switch', 'hub', 'server', 'servers', 'client', 'cloud', 'database', 'data',
-    'bigdata', 'file', 'files', 'folder', 'folders', 'directory', 'drive', 'disk', 'icon', 'icons',
-    'shortcut', 'taskbar', 'toolbar', 'menubar', 'statusbar', 'ribbon', 'menu', 'start', 'stop',
+    'chatgpt', 'gpt', 'openai', 'youtube', 'youtuber', 'youtubekids', 'google', 'googlemaps', 'maps', 'map',
+    'chrome', 'chromium', 'microsoft', 'windows', 'window', 'powerpoint', 'word', 'excel', 'access',
+    'outlook', 'onenote', 'onedrive', 'sharepoint', 'scratch', 'scratchjr', 'junior', 'python', 'javascript',
+    'java', 'html', 'css', 'paint', 'canva', 'capcut', 'photoshop', 'illustrator', 'premiere', 'audacity',
+    'foxit', 'reader', 'adobe', 'acrobat', 'unicode', 'firefox', 'safari', 'edge', 'opera', 'brave',
+    'explorer', 'internet', 'intranet', 'ethernet', 'website', 'websites', 'web', 'webpage', 'webpages',
+    'browser', 'browsers', 'email', 'emails', 'e-mail', 'gmail', 'yahoo', 'icloud', 'wifi', 'wi-fi',
+    'wireless', 'bluetooth', 'airdrop', 'hotspot', 'facebook', 'tiktok', 'instagram', 'messenger',
+    'whatsapp', 'telegram', 'viber', 'zoom', 'teams', 'skype', 'discord', 'twitter', 'linkedin',
+    'pinterest', 'spotify', 'netflix', 'gemini', 'copilot', 'claude', 'midjourney', 'dalle', 'sora',
+    'deepseek', 'meta', 'apple', 'samsung', 'sony', 'intel', 'amd', 'nvidia', 'asus', 'acer', 'lenovo',
+    'dell', 'hp', 'canon', 'epson', 'siri', 'alexa', 'cortana', 'bixby', 'chatbot', 'chatbots', 'chat',
+    'bot', 'prompt', 'prompts', 'deepfake', 'algorithm', 'algorithms', 'robot', 'robots', 'robotics',
+    'drone', 'sensor', 'sensors', 'motor', 'autopilot', 'iot', 'smart', 'smartphone', 'smartphones',
+    'smarthome', 'smartwatch', 'smarttv', 'laptop', 'laptops', 'desktop', 'pc', 'macbook', 'imac',
+    'tablet', 'tablets', 'ipad', 'iphone', 'ipod', 'android', 'ios', 'linux', 'ubuntu', 'macos',
+    'cpu', 'gpu', 'ssd', 'hdd', 'usb', 'hdmi', 'vga', 'led', 'lcd', 'oled', 'wlan', 'modem', 'router',
+    'switch', 'hub', 'server', 'servers', 'client', 'cloud', 'database', 'data', 'bigdata', 'file',
+    'files', 'folder', 'folders', 'subfolder', 'directory', 'drive', 'disk', 'icon', 'icons', 'shortcut',
+    'shortcuts', 'taskbar', 'toolbar', 'menubar', 'statusbar', 'ribbon', 'menu', 'start', 'stop',
     'mouse', 'mousepad', 'touchpad', 'touchscreen', 'keyboard', 'keypad', 'key', 'keys', 'monitor',
     'screen', 'display', 'printer', 'scanner', 'speaker', 'speakers', 'headphone', 'headphones',
-    'headset', 'earphone', 'airpods', 'microphone', 'mic', 'webcam', 'camera', 'projector', 'cable',
-    'adapter', 'charger', 'battery', 'power', 'button', 'buttons', 'click', 'doubleclick', 'rightclick',
-    'scroll', 'wheel', 'scrollwheel', 'context', 'cursor', 'optical', 'ergonomic', 'laser', 'wirelessmouse',
-    'drag', 'drop', 'enter', 'shift', 'ctrl', 'control', 'alt', 'space', 'spacebar',
-    'backspace', 'delete', 'del', 'insert', 'esc', 'escape', 'tab', 'capslock', 'numlock', 'home',
-    'end', 'pageup', 'pagedown', 'copy', 'paste', 'cut', 'undo', 'redo', 'save', 'open', 'close',
-    'new', 'print', 'find', 'replace', 'search', 'select', 'edit', 'view', 'review', 'help', 'format',
-    'font', 'size', 'color', 'colors', 'bold', 'italic', 'underline', 'align', 'left', 'right',
-    'center', 'justify', 'slide', 'slides', 'slideshow', 'animation', 'animations', 'transition',
-    'transitions', 'layout', 'design', 'template', 'templates', 'theme', 'themes', 'table', 'tables',
-    'chart', 'charts', 'graph', 'shape', 'shapes', 'image', 'images', 'picture', 'pictures', 'photo',
-    'photos', 'video', 'videos', 'audio', 'music', 'sound', 'sounds', 'voice', 'text', 'box',
-    'textbox', 'wordart', 'smartart', 'clipart', 'header', 'footer', 'page', 'pages', 'document',
-    'documents', 'presentation', 'spreadsheet', 'workbook', 'worksheet', 'sheet', 'sheets', 'cell',
-    'cells', 'row', 'rows', 'column', 'columns', 'formula', 'formulas', 'function', 'functions',
-    'sum', 'average', 'max', 'min', 'count', 'block', 'blocks', 'sprite', 'sprites', 'stage',
-    'backdrop', 'backdrops', 'costume', 'costumes', 'script', 'scripts', 'code', 'coding', 'program',
-    'programming', 'programmer', 'bug', 'bugs', 'debug', 'debugging', 'loop', 'loops', 'repeat',
-    'forever', 'wait', 'if', 'then', 'else', 'until', 'when', 'clicked', 'pressed', 'flag', 'green',
-    'red', 'blue', 'yellow', 'orange', 'purple', 'pink', 'black', 'white', 'move', 'steps', 'step',
-    'turn', 'degrees', 'degree', 'point', 'direction', 'glide', 'seconds', 'second', 'say', 'think',
-    'show', 'hide', 'next', 'effect', 'volume', 'pitch', 'event', 'events', 'motion', 'looks',
-    'sensing', 'touching', 'pointer', 'ask', 'answer', 'timer', 'operator', 'operators', 'random',
-    'join', 'letter', 'length', 'mod', 'round', 'variable', 'variables', 'list', 'lists', 'set',
-    'change', 'software', 'hardware', 'firmware', 'system', 'operating', 'application', 'applications',
-    'app', 'apps', 'game', 'games', 'gaming', 'online', 'offline', 'download', 'upload', 'link',
-    'links', 'hyperlink', 'url', 'http', 'https', 'www', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt',
+    'headset', 'earphone', 'earphones', 'airpods', 'microphone', 'webcam', 'camera', 'projector',
+    'cable', 'adapter', 'charger', 'battery', 'power', 'button', 'buttons', 'click', 'doubleclick',
+    'rightclick', 'scroll', 'wheel', 'scrollwheel', 'context', 'cursor', 'optical', 'ergonomic',
+    'laser', 'wirelessmouse', 'drag', 'drop', 'enter', 'shift', 'ctrl', 'control', 'alt', 'space',
+    'spacebar', 'backspace', 'delete', 'del', 'insert', 'esc', 'escape', 'tab', 'capslock', 'numlock',
+    'home', 'end', 'pageup', 'pagedown', 'copy', 'paste', 'cut', 'undo', 'redo', 'save', 'saved',
+    'open', 'close', 'new', 'print', 'find', 'replace', 'search', 'select', 'edit', 'view', 'review',
+    'reviews', 'rating', 'ratings', 'help', 'format', 'font', 'size', 'color', 'colors', 'bold',
+    'italic', 'underline', 'align', 'left', 'right', 'center', 'justify', 'slide', 'slides',
+    'slideshow', 'animation', 'animations', 'transition', 'transitions', 'layout', 'design',
+    'template', 'templates', 'theme', 'themes', 'table', 'tables', 'chart', 'charts', 'graph',
+    'diagram', 'mindmap', 'footprint', 'shape', 'shapes', 'image', 'images', 'picture', 'pictures',
+    'photo', 'photos', 'video', 'videos', 'audio', 'music', 'sound', 'sounds', 'voice', 'text',
+    'box', 'textbox', 'wordart', 'smartart', 'clipart', 'header', 'footer', 'page', 'pages',
+    'document', 'documents', 'presentation', 'spreadsheet', 'workbook', 'worksheet', 'sheet',
+    'sheets', 'cell', 'cells', 'row', 'rows', 'column', 'columns', 'formula', 'formulas',
+    'function', 'functions', 'sum', 'average', 'max', 'count', 'block', 'blocks', 'sprite',
+    'sprites', 'stage', 'backdrop', 'backdrops', 'costume', 'costumes', 'script', 'scripts',
+    'code', 'coding', 'program', 'programming', 'programmer', 'bug', 'bugs', 'debug', 'debugging',
+    'loop', 'loops', 'repeat', 'forever', 'wait', 'if', 'then', 'else', 'until', 'when', 'clicked',
+    'pressed', 'flag', 'green', 'red', 'blue', 'yellow', 'orange', 'purple', 'pink', 'black',
+    'white', 'move', 'steps', 'step', 'turn', 'degrees', 'degree', 'point', 'direction', 'directions',
+    'route', 'routes', 'glide', 'seconds', 'second', 'think', 'show', 'hide', 'next', 'effect',
+    'volume', 'pitch', 'event', 'events', 'motion', 'looks', 'sensing', 'touching', 'pointer',
+    'ask', 'answer', 'timer', 'operator', 'operators', 'random', 'join', 'letter', 'length',
+    'mod', 'round', 'variable', 'variables', 'list', 'lists', 'set', 'change', 'software',
+    'hardware', 'firmware', 'system', 'operating', 'application', 'applications', 'app', 'apps',
+    'game', 'games', 'gaming', 'online', 'offline', 'download', 'upload', 'link', 'links',
+    'hyperlink', 'url', 'http', 'https', 'www', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt',
     'pptx', 'txt', 'jpg', 'jpeg', 'png', 'gif', 'svg', 'mp3', 'mp4', 'wav', 'avi', 'zip', 'rar',
-    'exe', 'account', 'accounts', 'login', 'logout', 'signin', 'signup', 'username', 'user', 'users',
-    'password', 'passwords', 'otp', 'profile', 'setting', 'settings', 'privacy', 'security', 'safety',
-    'safe', 'unsafe', 'antivirus', 'virus', 'malware', 'trojan', 'spyware', 'hacker', 'hack', 'spam',
-    'phishing', 'scam', 'firewall', 'backup', 'restore', 'update', 'upgrade', 'install', 'uninstall',
-    'setup', 'reset', 'restart', 'shutdown', 'sleep', 'lock', 'unlock', 'share', 'like', 'comment',
-    'post', 'feed', 'story', 'reel', 'reels', 'livestream', 'stream', 'podcast', 'blog', 'vlog',
-    'digital', 'citizen', 'copyright', 'license', 'creative', 'commons', 'netiquette', 'cyberbullying',
-    'computer', 'science', 'technology', 'information', 'network', 'wirelessnetwork', 'hello', 'world',
-    'yes', 'ok', 'okay', 'true', 'false', 'input', 'output', 'process', 'storage',
-    'memory', 'brush', 'eraser', 'pencil', 'fill', 'line', 'curve', 'oval', 'circle', 'rectangle',
-    'square', 'triangle', 'polygon', 'star', 'heart', 'arrow', 'machine', 'learning', 'deep',
-    'artificial', 'intelligence', 'virtual', 'reality', 'augmented', 'cyber', 'social', 'media',
-    'call', 'qr', 'face', 'touch', 'double', 'recycle', 'panel', 'manager', 'engine', 'solar',
-    'wind', 'turbine', 'plus', 'minus', 'pixel', 'pixels', 'vector', 'bitmap', 'layer', 'layers',
-    'clipboard', 'dialog', 'popup', 'tooltip', 'hover', 'fullscreen', 'minimize', 'maximize',
+    'exe', 'account', 'accounts', 'login', 'logout', 'signin', 'signup', 'username', 'user',
+    'users', 'password', 'passwords', 'otp', 'profile', 'setting', 'settings', 'privacy',
+    'security', 'safety', 'safe', 'unsafe', 'antivirus', 'virus', 'malware', 'trojan', 'spyware',
+    'hacker', 'hack', 'spam', 'phishing', 'scam', 'firewall', 'backup', 'restore', 'update',
+    'upgrade', 'install', 'uninstall', 'setup', 'reset', 'restart', 'shutdown', 'sleep', 'lock',
+    'unlock', 'share', 'like', 'comment', 'post', 'feed', 'story', 'reel', 'reels', 'livestream',
+    'stream', 'podcast', 'blog', 'vlog', 'digital', 'citizen', 'copyright', 'license', 'creative',
+    'commons', 'netiquette', 'cyberbullying', 'computer', 'science', 'technology', 'information',
+    'network', 'wirelessnetwork', 'hello', 'world', 'yes', 'ok', 'okay', 'true', 'false', 'input',
+    'output', 'process', 'storage', 'memory', 'brush', 'eraser', 'pencil', 'fill', 'line', 'curve',
+    'oval', 'circle', 'rectangle', 'square', 'triangle', 'polygon', 'star', 'stars', 'heart',
+    'arrow', 'machine', 'learning', 'deep', 'artificial', 'intelligence', 'virtual', 'reality',
+    'augmented', 'cyber', 'social', 'media', 'call', 'calls', 'qr', 'face', 'touch', 'double',
+    'recycle', 'panel', 'manager', 'engine', 'solar', 'wind', 'turbine', 'plus', 'minus', 'pixel',
+    'pixels', 'vector', 'bitmap', 'layer', 'layers', 'clipboard', 'dialog', 'popup', 'tooltip',
+    'hover', 'fullscreen', 'minimize', 'maximize', 'location', 'locations', 'place', 'places',
+    'street', 'satellite', 'traffic', 'transit', 'explore', 'nearby', 'timeline', 'contribute',
+    'label', 'labels', 'navigation', 'navigate', 'filter', 'filters', 'sort', 'hotel', 'restaurant',
+    'hospital', 'museum', 'airport', 'station', 'park', 'coffee', 'shop', 'mall', 'supermarket',
+    'cinema', 'bank', 'pharmacy', 'atm', 'gps', 'schedule', 'itinerary', 'travel', 'tour', 'trip',
+    'group', 'groups', 'team', 'member', 'members', 'admin', 'host', 'meeting', 'meetings',
+    'message', 'messages', 'channel', 'channels', 'rule', 'rules', 'topic', 'topics', 'project',
+    'projects', 'task', 'tasks', 'plan', 'plans', 'character', 'characters', 'background',
+    'backgrounds', 'grid', 'speed', 'jump', 'hop', 'grow', 'shrink', 'record', 'recorded',
+    'envelope', 'creator', 'generator', 'style', 'art', 'drawing',
     // Unambiguous English grammar & question words
     'the', 'is', 'are', 'was', 'were', 'been', 'being', 'have', 'has', 'had',
     'does', 'did', 'will', 'would', 'shall', 'should', 'could', 'might', 'must',
@@ -262,41 +274,133 @@ class SoundSynthesizer {
     'student', 'students', 'teacher', 'teachers', 'school', 'classroom', 'lesson', 'question',
     'questions', 'option', 'options', 'correct', 'wrong', 'choose', 'read', 'write', 'speak', 'listen',
     'watch', 'play', 'work', 'study', 'learn', 'use', 'used', 'using', 'make', 'made', 'take', 'know',
-    'get', 'give', 'go', 'come', 'see', 'look', 'want', 'need', 'try', 'keep', 'put', 'mean', 'means',
-    'stand', 'stands', 'called', 'name', 'number', 'numbers', 'part', 'parts', 'place', 'way', 'day',
+    'get', 'give', 'come', 'see', 'look', 'want', 'need', 'try', 'keep', 'put', 'mean', 'means',
+    'stand', 'stands', 'called', 'name', 'number', 'numbers', 'part', 'parts', 'way',
     'time', 'year', 'years', 'thing', 'things', 'woman', 'child', 'children', 'life', 'hand',
     'eye', 'eyes', 'head', 'body', 'water', 'food', 'tree', 'plant', 'flower', 'soil',
     'light', 'air', 'animal', 'animals', 'duck', 'ducks', 'bird', 'fish',
   ]);
 
   /**
-   * Các từ ngắn vừa có trong tiếng Anh vừa trùng với từ tiếng Việt (VD: "in", "to", "do", "so", "no", "on", "an", "at", "up", "by", "or")
-   * Mặc định luôn là Tiếng Việt ('vi'), CHỈ chuyển sang Tiếng Anh ('en') khi đứng cạnh một từ Tiếng Anh rõ ràng (VD: "Drag and drop", "Click on", "Zoom in", "Recycle Bin")!
+   * Các từ viết tắt công nghệ Tiếng Anh chắc chắn 100% (không trùng với bất kỳ từ thanh ngang Tiếng Việt nào)
    */
-  private static readonly AMBIGUOUS_EN_CONNECTORS = new Set<string>([
-    'in', 'on', 'at', 'to', 'up', 'by', 'or', 'do', 'so', 'no', 'an', 'am', 'it', 'my', 'me', 'he', 'be', 'bin',
+  private static readonly UNAMBIGUOUS_ENGLISH_ACRONYMS = new Set<string>([
+    'cpu', 'gpu', 'usb', 'hdmi', 'vga', 'ssd', 'hdd', 'lcd', 'led', 'oled', 'wlan', 'wifi',
+    'url', 'uri', 'http', 'https', 'www', 'html', 'css', 'sql', 'api', 'sdk', 'ide',
+    'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'csv', 'jpg', 'jpeg',
+    'png', 'gif', 'svg', 'mp3', 'mp4', 'wav', 'avi', 'zip', 'rar', 'exe', 'apk', 'iso',
+    'otp', 'qr', 'gps', 'gsm', 'atm', 'id', 'ip', 'dns', 'vpn', 'os', 'ios', 'pc', 'tv',
+    'vr', 'ar', 'ui', 'ux', 'gpt', 'llm', 'ocr', 'fps', 'hd', 'fhd', 'uhd', 'dvd', 'cd',
+    'bios', 'cmos', 'rgb', 'cmyk', 'dpi', 'iot',
   ]);
 
   /**
-   * Các từ tiếng Việt không dấu hoặc từ tiếng Việt phổ biến (để đảm bảo 100% không bao giờ nhận nhầm là tiếng Anh)
+   * Các từ ngắn vừa có trong tiếng Anh vừa trùng với từ thanh ngang tiếng Việt (VD: "in", "to", "do", "so", "no", "on", "an", "at", "up", "by", "or", "go", "say", "day", "lan", "ram", "rom", "pin", "cam", "tap", "can", "may", "man")
+   * Mặc định luôn là Tiếng Việt ('vi'), CHỈ chuyển sang Tiếng Anh ('en') khi đứng cạnh một từ Tiếng Anh rõ ràng (VD: "Drag and drop", "Click on", "Zoom in", "Recycle Bin", "Turn on", "Go to")!
+   */
+  private static readonly AMBIGUOUS_EN_CONNECTORS = new Set<string>([
+    'in', 'on', 'at', 'to', 'up', 'by', 'or', 'do', 'so', 'no', 'an', 'am', 'it', 'my', 'me', 'he', 'be',
+    'go', 'say', 'day', 'can', 'may', 'man', 'lan', 'wan', 'ram', 'rom', 'pin', 'bin', 'cam', 'tap',
+    'pan', 'fan', 'van', 'ban', 'tan', 'ran', 'son', 'ton', 'con', 'men', 'ten', 'pen', 'hen', 'den',
+    'cut', 'but', 'hut', 'nut', 'cup', 'top', 'pop', 'cap', 'gap', 'lap', 'map', 'nap', 'rap', 'sap',
+    'cat', 'bat', 'hat', 'mat', 'pat', 'rat', 'sat', 'vat', 'hit', 'kit', 'lit', 'pit', 'sit',
+    'dot', 'got', 'hot', 'lot', 'not', 'pot', 'rot', 'run', 'fun', 'gun', 'sun', 'win', 'fin',
+    'tip', 'lip', 'hip', 'dip', 'rip', 'sip', 'min', 'tin', 'sin', 'long', 'song', 'hang', 'bang', 'sang',
+  ]);
+
+  /**
+   * Từ điển đầy đủ các từ Tiếng Việt thanh ngang (không dấu) và tên riêng phổ biến của học sinh Việt Nam
+   * Đảm bảo dù viết thường hay VIẾT HOA TOÀN BỘ (như "BÀI 4: LÀM QUEN VỚI...", "DU LỊCH", "GIAO TIẾP", "TƯ DUY", "NGUYỄN VÕ KIM CHI")
+   * cũng TUYỆT ĐỐI KHÔNG BAO GIỜ bị đọc nhầm sang tiếng Anh!
    */
   private static readonly COMMON_VI_UNACCENTED = new Set<string>([
-    'va', 'la', 'co', 'khong', 'trong', 'cua', 'cho', 'voi', 'nhung', 'cac',
-    'mot', 'hai', 'ba', 'bon', 'nam', 'sau', 'bay', 'tam', 'chin', 'muoi',
-    'em', 'anh', 'chi', 'ban', 'thay', 'hoc', 'sinh', 'lop', 'truong',
-    'bai', 'mon', 'tin', 'cong', 'nghe', 'ky', 'nang', 'so', 'tri', 'tue',
-    'nhan', 'tao', 'may', 'tinh', 'dien', 'thoai', 'mang', 'hinh',
-    'chu', 'chon', 'dap', 'an', 'dung', 'sai', 'cau', 'hoi', 'nao',
-    'giup', 'de', 'lam', 'gi', 'khi', 'o', 'dau', 'nhu',
-    'the', 'vi', 'sao', 'tai', 'bao', 'nhieu', 'hay', 'hoac',
-    'neu', 'thi', 'ma', 'ra', 'vao', 'len', 'xuong', 'trai', 'phai', 'tren',
-    'duoi', 'giua', 'truoc', 'ngoai', 'ben', 'canh', 'goc',
-    'nut', 'bam', 'nhay', 'chuot', 'phim', 'man', 'loa', 'tai', 'nghe',
-    'day', 'cap', 'nguon', 'sac', 'mo', 'tat', 'bat', 'luu', 'xoa',
-    'sua', 'them', 'bot', 'tim', 'kiem', 'xem', 'doc', 'viet', 've',
-    'to', 'mau', 'cat', 'dan', 'chep', 'di', 'chuyen', 'doi', 'ten',
-    'in', 'do', 'no', 'on', 'at', 'up', 'by', 'or', 'am', 'it', 'my', 'me', 'he', 'be',
-    'can', 'may', 'man', 'long', 'sun', 'pot', 'dog', 'hi', 'lan', 'con', 'tro', 'keo', 'tha',
+    'a', 'ai', 'am', 'an', 'anh', 'ao', 'au',
+    'ba', 'bac', 'bam', 'ban', 'bang', 'anh', 'bao', 'bat', 'bau', 'bay', 'be', 'bem', 'ben', 'beo', 'bet',
+    'bi', 'bia', 'bien', 'biet', 'bieu', 'bin', 'binh', 'bit', 'bo', 'boi', 'bom', 'bon', 'bong', 'bot',
+    'bu', 'bua', 'bui', 'bum', 'bun', 'bung', 'buoc', 'buoi', 'buom', 'buon', 'buong', 'buot', 'bup', 'but', 'buu',
+    'ca', 'cac', 'cai', 'cam', 'can', 'cang', 'canh', 'cao', 'cap', 'cat', 'cau', 'cay', 'cha', 'chac', 'chai',
+    'cham', 'chan', 'chang', 'chanh', 'chao', 'chap', 'chat', 'chau', 'chay', 'che', 'chen', 'cheo', 'chep', 'chet',
+    'chi', 'chia', 'chiem', 'chien', 'chieng', 'chiep', 'chiet', 'chieu', 'chim', 'chin', 'chinh', 'chip', 'chit', 'chiu',
+    'cho', 'choi', 'chom', 'chon', 'chong', 'chop', 'chot', 'chu', 'chua', 'chuc', 'chui', 'chum', 'chun', 'chung',
+    'chuoc', 'chuoi', 'chuom', 'chuon', 'chuong', 'chuot', 'chup', 'chut', 'chuyen', 'co', 'coc', 'coi', 'com', 'con',
+    'cong', 'cop', 'cot', 'cu', 'cua', 'cuc', 'cui', 'cum', 'cun', 'cung', 'cuoc', 'cuoi', 'cuom', 'cuon', 'cuong', 'cuop', 'cut', 'cuu',
+    'da', 'dac', 'dai', 'dam', 'dan', 'dang', 'danh', 'dao', 'dap', 'dat', 'dau', 'day', 'de', 'dem', 'den', 'deo', 'dep', 'det',
+    'di', 'dia', 'diem', 'dien', 'dieng', 'diep', 'diet', 'dieu', 'dim', 'dinh', 'dip', 'dit', 'diu', 'do', 'doa', 'doan',
+    'doang', 'doat', 'doc', 'doi', 'dom', 'don', 'dong', 'dop', 'dot', 'du', 'dua', 'duc', 'dui', 'dum', 'dun', 'dung',
+    'duoc', 'duoi', 'duom', 'duon', 'duong', 'duot', 'dup', 'dut', 'duy', 'duyen', 'duyet',
+    'e', 'em', 'en', 'eo', 'ep', 'et', 'ga', 'gac', 'gai', 'gam', 'gan', 'gang', 'ganh', 'gao', 'gap', 'gat', 'gau', 'gay',
+    'ghe', 'ghem', 'ghen', 'gheo', 'ghep', 'ghet', 'ghi', 'ghim', 'gia', 'giac', 'giai', 'giam', 'gian', 'giang', 'gianh',
+    'giao', 'giap', 'giat', 'giau', 'giay', 'gieng', 'giet', 'gieu', 'gin', 'giang', 'gio', 'gioi', 'gion', 'giong', 'giot',
+    'giu', 'giua', 'giuc', 'giui', 'giup', 'giuong', 'go', 'goc', 'goi', 'gom', 'gon', 'gong', 'gop', 'got', 'gu', 'gua',
+    'guc', 'gui', 'gum', 'gun', 'gung', 'guoc', 'guom', 'guong', 'gut', 'ha', 'hac', 'hai', 'ham', 'han', 'hang', 'hanh',
+    'hao', 'hap', 'hat', 'hau', 'hay', 'he', 'hem', 'hen', 'heo', 'hep', 'het', 'hi', 'hia', 'hiem', 'hien', 'hieng', 'hiep',
+    'hiet', 'hieu', 'him', 'hinh', 'hip', 'hit', 'hiu', 'ho', 'hoa', 'hoac', 'hoai', 'hoan', 'hoang', 'hoanh', 'hoat', 'hoc',
+    'hoi', 'hom', 'hon', 'hong', 'hop', 'hot', 'hu', 'hua', 'huc', 'hui', 'hum', 'hun', 'hung', 'huoc', 'huoi', 'huong',
+    'huou', 'hup', 'hut', 'huy', 'huyen', 'huyet', 'huynh', 'huyt',
+    'i', 'ia', 'ich', 'im', 'in', 'inh', 'ip', 'it', 'iu',
+    'ke', 'kem', 'ken', 'keo', 'kep', 'ket', 'keu', 'kha', 'khac', 'khai', 'kham', 'khan', 'khang', 'khanh', 'khao', 'khap',
+    'khat', 'khau', 'khay', 'khe', 'khem', 'khen', 'kheo', 'khep', 'khet', 'kheu', 'khi', 'khia', 'khiem', 'khien', 'khieng',
+    'khiep', 'khiet', 'khieu', 'khinh', 'khit', 'khiu', 'kho', 'khoa', 'khoac', 'khoai', 'khoan', 'khoang', 'khoanh', 'khoat',
+    'khoc', 'khoi', 'khom', 'khon', 'khong', 'khop', 'khot', 'khu', 'khua', 'khuc', 'khui', 'khum', 'khung', 'khuoc', 'khuoi',
+    'khuon', 'khuong', 'khut', 'khuu', 'khuy', 'khuya', 'khuyen', 'khuyet', 'khuynh', 'ki', 'kia', 'kiem', 'kien', 'kieng',
+    'kiep', 'kiet', 'kieu', 'kim', 'kin', 'kinh', 'kip', 'kit', 'kiu', 'ky',
+    'la', 'lac', 'lai', 'lam', 'lan', 'lang', 'lanh', 'lao', 'lap', 'lat', 'lau', 'lay', 'le', 'lem', 'len', 'leo', 'lep', 'let', 'leu',
+    'li', 'lia', 'liem', 'lien', 'lieng', 'liep', 'liet', 'lieu', 'lim', 'lin', 'linh', 'lip', 'lit', 'liu', 'lo', 'loa', 'loac',
+    'loai', 'loan', 'loang', 'loat', 'loc', 'loi', 'lom', 'lon', 'long', 'lop', 'lot', 'lu', 'lua', 'luan', 'luat', 'luc', 'lui',
+    'lum', 'lun', 'lung', 'luoc', 'luoi', 'luom', 'luon', 'luong', 'luot', 'lup', 'lut', 'luu', 'luy', 'luyen', 'ly',
+    'ma', 'mac', 'mai', 'mam', 'man', 'mang', 'manh', 'mao', 'map', 'mat', 'mau', 'may', 'me', 'mem', 'men', 'meo', 'mep', 'met', 'meu',
+    'mi', 'mia', 'mieng', 'mien', 'miet', 'mieu', 'mim', 'min', 'minh', 'mit', 'miu', 'mo', 'moc', 'moi', 'mom', 'mon', 'mong', 'mop',
+    'mot', 'mu', 'mua', 'muc', 'mui', 'mum', 'mun', 'mung', 'muoc', 'muoi', 'muon', 'muong', 'muot', 'mup', 'mut', 'muu', 'my',
+    'na', 'nac', 'nai', 'nam', 'nan', 'nang', 'nanh', 'nao', 'nap', 'nat', 'nau', 'nay', 'ne', 'nem', 'nen', 'neo', 'nep', 'net', 'neu',
+    'nga', 'ngac', 'ngai', 'ngam', 'ngan', 'ngang', 'nganh', 'ngao', 'ngap', 'ngat', 'ngau', 'ngay', 'nghe', 'nghen', 'ngheo',
+    'nghep', 'nghet', 'ngheu', 'nghi', 'nghia', 'nghiem', 'nghien', 'nghieng', 'nghiep', 'nghiet', 'nghieu', 'nghim', 'nghin',
+    'nghit', 'nghiu', 'ngo', 'ngoa', 'ngoac', 'ngoai', 'ngoan', 'ngoang', 'ngoat', 'ngoc', 'ngoi', 'ngom', 'ngon', 'ngong',
+    'ngop', 'ngot', 'ngu', 'ngua', 'nguc', 'ngui', 'ngum', 'ngun', 'ngung', 'nguoc', 'nguoi', 'nguom', 'nguon', 'nguong', 'nguot',
+    'ngup', 'ngut', 'nguu', 'nguy', 'nguyen', 'nguyet', 'nha', 'nhac', 'nhai', 'nham', 'nhan', 'nhang', 'nhanh', 'nhao', 'nhap',
+    'nhat', 'nhau', 'nhay', 'nhe', 'nhem', 'nhen', 'nheo', 'nhep', 'nhet', 'nheu', 'nhi', 'nhia', 'nhiem', 'nhien', 'nhieng',
+    'nhiep', 'nhiet', 'nhieu', 'nhim', 'nhin', 'nhinh', 'nhip', 'nhit', 'nhiu', 'nho', 'nhoa', 'nhoai', 'nhoan', 'nhoang',
+    'nhoat', 'nhoc', 'nhoi', 'nhom', 'nhon', 'nhong', 'nhop', 'nhot', 'nhu', 'nhua', 'nhuc', 'nhui', 'nhum', 'nhun', 'nhung',
+    'nhuoc', 'nhuoi', 'nhuom', 'nhuon', 'nhuong', 'nhuot', 'nhut', 'nhuu', 'nhuy', 'nhuyen', 'ni', 'nia', 'niem', 'nien',
+    'nieng', 'niep', 'niet', 'nieu', 'nim', 'nin', 'ninh', 'nip', 'nit', 'niu', 'no', 'noc', 'noi', 'nom', 'non', 'nong', 'nop',
+    'not', 'nu', 'nua', 'nuc', 'nui', 'num', 'nun', 'nung', 'nuoc', 'nuoi', 'nuom', 'nuong', 'nuot', 'nup', 'nut', 'nuu',
+    'o', 'oa', 'oai', 'oan', 'oang', 'oat', 'oc', 'oe', 'oi', 'om', 'on', 'ong', 'op', 'ot',
+    'pha', 'phac', 'phai', 'pham', 'phan', 'phang', 'phanh', 'phao', 'phap', 'phat', 'phau', 'phay', 'phe', 'phen', 'pheo',
+    'phep', 'phet', 'pheu', 'phi', 'phia', 'phiem', 'phien', 'phiet', 'phieu', 'phim', 'phin', 'phinh', 'phit', 'phiu',
+    'pho', 'phoc', 'phoi', 'phon', 'phong', 'phot', 'phu', 'phua', 'phuc', 'phui', 'phum', 'phun', 'phung', 'phuoc', 'phuon',
+    'phuong', 'phut', 'qua', 'quac', 'quai', 'quam', 'quan', 'quang', 'quanh', 'quao', 'quap', 'quat', 'quau', 'quay', 'que',
+    'quen', 'queo', 'quep', 'quet', 'queu', 'qui', 'quoc', 'quy', 'quyen', 'quyet', 'quynh', 'quyt',
+    'ra', 'rac', 'rai', 'ram', 'ran', 'rang', 'ranh', 'rao', 'rap', 'rat', 'rau', 'ray', 're', 'rem', 'ren', 'reo', 'rep', 'ret', 'reu',
+    'ri', 'ria', 'riem', 'rien', 'rieng', 'riep', 'riet', 'rieu', 'rim', 'rin', 'rinh', 'rip', 'rit', 'riu', 'ro', 'roc', 'roi',
+    'rom', 'ron', 'rong', 'rop', 'rot', 'ru', 'rua', 'ruc', 'rui', 'rum', 'run', 'rung', 'ruoc', 'ruoi', 'ruom', 'ruon', 'ruong',
+    'ruot', 'ruou', 'rup', 'rut', 'ruu',
+    'sa', 'sac', 'sai', 'sam', 'san', 'sang', 'sanh', 'sao', 'sap', 'sat', 'sau', 'say', 'se', 'sem', 'sen', 'seo', 'sep', 'set', 'seu',
+    'si', 'sia', 'siem', 'sien', 'sieng', 'siep', 'siet', 'sieu', 'sim', 'sin', 'sinh', 'sip', 'sit', 'siu', 'so', 'soa', 'soai',
+    'soan', 'soang', 'soat', 'soc', 'soi', 'som', 'son', 'song', 'sop', 'sot', 'su', 'sua', 'suan', 'suat', 'suc', 'sui', 'sum',
+    'sun', 'sung', 'suoc', 'suoi', 'suom', 'suon', 'suong', 'suot', 'sup', 'sut', 'suu', 'suy', 'suyen', 'suyet', 'suyt',
+    'ta', 'tac', 'tai', 'tam', 'tan', 'tang', 'tanh', 'tao', 'tap', 'tat', 'tau', 'tay', 'te', 'tem', 'ten', 'teo', 'tep', 'tet', 'teu',
+    'tha', 'thac', 'thai', 'tham', 'than', 'thang', 'thanh', 'thao', 'thap', 'that', 'thau', 'thay', 'the', 'them', 'then', 'theo',
+    'thep', 'thet', 'theu', 'thi', 'thia', 'thich', 'thiem', 'thien', 'thieng', 'thiep', 'thiet', 'thieu', 'thim', 'thin', 'thinh',
+    'thip', 'thit', 'thiu', 'tho', 'thoa', 'thoac', 'thoai', 'thoan', 'thoang', 'thoat', 'thoc', 'thoi', 'thom', 'thon', 'thong',
+    'thop', 'thot', 'thu', 'thua', 'thuan', 'thuat', 'thuc', 'thue', 'thui', 'thum', 'thun', 'thung', 'thuoc', 'thuoi', 'thuom',
+    'thuon', 'thuong', 'thuot', 'thup', 'thut', 'thuu', 'thuy', 'thuyen', 'thuyet', 'ti', 'tia', 'tiem', 'tien', 'tieng', 'tiep',
+    'tiet', 'tieu', 'tim', 'tin', 'tinh', 'tip', 'tit', 'tiu', 'to', 'toa', 'toac', 'toai', 'toan', 'toang', 'toat', 'toc', 'toi',
+    'tom', 'ton', 'tong', 'top', 'tot', 'tra', 'trac', 'trai', 'tram', 'tran', 'trang', 'tranh', 'trao', 'trap', 'trat', 'trau',
+    'tray', 'tre', 'trem', 'tren', 'treo', 'trep', 'tret', 'treu', 'tri', 'tria', 'trich', 'triem', 'trien', 'trieng', 'triet',
+    'trieu', 'trinh', 'trip', 'trit', 'triu', 'tro', 'troc', 'troi', 'trom', 'tron', 'trong', 'trop', 'trot', 'tru', 'trua',
+    'truc', 'trui', 'trum', 'trun', 'trung', 'truoc', 'truoi', 'truom', 'truon', 'truong', 'truot', 'trup', 'trut', 'truu',
+    'truy', 'truyen', 'truyet', 'tu', 'tua', 'tuan', 'tuat', 'tuc', 'tui', 'tum', 'tun', 'tung', 'tuoc', 'tuoi', 'tuom', 'tuon',
+    'tuong', 'tuot', 'tup', 'tut', 'tuu', 'tuy', 'tuyen', 'tuyet', 'tuyn', 'ty',
+    'u', 'ua', 'uan', 'uat', 'uc', 'ui', 'um', 'un', 'ung', 'uoc', 'uoi', 'uom', 'uon', 'uong', 'uop', 'uot', 'up', 'ut', 'uu', 'uy', 'uyen', 'uyet',
+    'va', 'vac', 'vai', 'vam', 'van', 'vang', 'vanh', 'vao', 'vap', 'vat', 'vau', 'vay', 've', 'vem', 'ven', 'veo', 'vep', 'vet', 'veu',
+    'vi', 'via', 'viem', 'vien', 'vieng', 'viep', 'viet', 'vieu', 'vim', 'vin', 'vinh', 'vip', 'vit', 'viu', 'vo', 'voc', 'voi',
+    'vom', 'von', 'vong', 'vop', 'vot', 'vu', 'vua', 'vuc', 'vui', 'vum', 'vun', 'vung', 'vuoc', 'vuoi', 'vuon', 'vuong', 'vuot', 'vut',
+    'xa', 'xac', 'xai', 'xam', 'xan', 'xang', 'xanh', 'xao', 'xap', 'xat', 'xau', 'xay', 'xe', 'xem', 'xen', 'xeo', 'xep', 'xet', 'xeu',
+    'xi', 'xia', 'xiem', 'xien', 'xieng', 'xiep', 'xiet', 'xieu', 'xim', 'xin', 'xinh', 'xip', 'xit', 'xiu', 'xo', 'xoa', 'xoac',
+    'xoai', 'xoan', 'xoang', 'xoat', 'xoc', 'xoi', 'xom', 'xon', 'xong', 'xop', 'xot', 'xu', 'xua', 'xuan', 'xuat', 'xuc', 'xui',
+    'xum', 'xun', 'xung', 'xuoc', 'xuoi', 'xuom', 'xuong', 'xuot', 'xup', 'xut', 'xuu', 'xuy', 'xuyen', 'xuyet', 'xuyt',
+    'y', 'ya', 'yem', 'yen', 'iet', 'yeu',
+    // Các tên riêng / thương hiệu Việt hóa đọc theo tiếng Việt tự nhiên
+    'zalo', 'tiki', 'shopee', 'lazada', 'unikey', 'vietkey', 'telex', 'vni',
   ]);
 
   /**
@@ -312,7 +416,7 @@ class SoundSynthesizer {
   /**
    * Kiểm tra một từ không dấu có phải là từ Tiếng Anh chắc chắn hay không
    */
-  private isEnglishWordToken(rawWord: string): boolean {
+  private isEnglishWordToken(rawWord: string, isAllCapsSentence: boolean = false): boolean {
     const nfcWord = String(rawWord || '').normalize('NFC');
     const clean = nfcWord.replace(/^[^A-Za-zÀ-ỹ0-9]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
     if (!clean) return false;
@@ -321,8 +425,31 @@ class SoundSynthesizer {
 
     const lower = clean.toLowerCase();
 
-    // Nếu nằm trong danh sách từ tiếng Việt phổ biến hoặc từ đồng âm -> Không tự coi là tiếng Anh khi đứng một mình
+    // Nếu là từ viết tắt Tiếng Anh chắc chắn 100% (CPU, GPU, USB, PDF, HTML, WIFI, GPS, QR...)
+    if (SoundSynthesizer.UNAMBIGUOUS_ENGLISH_ACRONYMS.has(lower)) {
+      return true;
+    }
+
+    // Xử lý từ có dấu gạch ngang ở giữa (VD: Wi-Fi, E-mail, Right-click, Double-click, Pop-up)
+    if (clean.includes('-')) {
+      const subParts = clean.split('-').filter(Boolean);
+      if (
+        subParts.length >= 2 &&
+        subParts.some((sp) => SoundSynthesizer.KNOWN_ENGLISH_WORDS.has(sp.toLowerCase()))
+      ) {
+        return true;
+      }
+    }
+
+    // Nếu nằm trong danh sách từ nối/đồng âm nhạy cảm ngữ cảnh -> Không tự coi là tiếng Anh khi đứng một mình
     if (SoundSynthesizer.AMBIGUOUS_EN_CONNECTORS.has(lower)) {
+      // Ngoại lệ duy nhất: RAM, ROM, LAN, WAN, PIN viết IN HOA trong một câu bình thường (không phải câu IN HOA toàn bộ)
+      if (
+        !isAllCapsSentence &&
+        /^(RAM|ROM|LAN|WAN|PIN)$/.test(clean)
+      ) {
+        return true;
+      }
       return false;
     }
 
@@ -331,22 +458,23 @@ class SoundSynthesizer {
       return true;
     }
 
+    // Từ "AI" (Trí tuệ nhân tạo) khi viết IN HOA trong câu thường -> Tiếng Anh
+    if (!isAllCapsSentence && clean === 'AI') {
+      return true;
+    }
+
+    // Nếu nằm trong từ điển từ thanh ngang Tiếng Việt -> Chắc chắn là Tiếng Việt (dù viết thường hay IN HOA TOÀN BỘ như "QUEN", "GIAO", "DU", "DUY")
     if (SoundSynthesizer.COMMON_VI_UNACCENTED.has(lower)) {
       return false;
     }
 
+    // Các từ ghép CamelCase như PowerPoint, YouTube, OneDrive, ChatGPT, ScratchJr, iPhone, iPad, MacBook
+    if (/[a-z][A-Z]/.test(clean)) {
+      return true;
+    }
+
     // Các từ có chữ cái f, j, w, z (không tồn tại trong âm tiết thuần Việt) -> Tiếng Anh
     if (/[fjwz]/i.test(lower)) {
-      return true;
-    }
-
-    // Các từ viết tắt IN HOA từ 2 đến 6 ký tự (VD: CPU, GPU, USB, RAM, ROM, HTML, HTTP, AI, IoT, BIOS, LED, LCD)
-    if (/^[A-Z]{2,6}$/.test(clean) && !SoundSynthesizer.COMMON_VI_UNACCENTED.has(lower)) {
-      return true;
-    }
-
-    // Các từ ghép CamelCase như PowerPoint, YouTube, OneDrive, ChatGPT, iPhone, iPad, MacBook
-    if (/[a-z][A-Z]/.test(clean) || /[A-Za-z]\d+|\d+[A-Za-z]/.test(clean)) {
       return true;
     }
 
@@ -356,19 +484,21 @@ class SoundSynthesizer {
 
     // Kiểm tra cấu trúc âm tiết Tiếng Việt chuẩn: Nếu không khớp cấu trúc âm tiết Tiếng Việt -> là từ Tiếng Anh!
     const viSyllableRegex =
-      /^(ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnpqrstvx])?(a|e|i|o|u|y|ai|ao|au|ay|eo|eu|ia|ie|iu|oa|oe|oi|oo|ua|ue|ui|uo|uu|uy|uya|uye|uoi|uou)(c|ch|m|n|ng|nh|p|t)?$/i;
+      /^(ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnpqrstvx])?(a|e|i|o|u|y|ai|ao|au|ay|eo|eu|ia|ie|iu|oa|oe|oi|ua|ue|ui|uo|uu|uy|uya|uye|uoi|uou)(c|ch|m|n|ng|nh|p|t)?$/i;
     return !viSyllableRegex.test(lower);
   }
 
   /**
    * Chuẩn hóa cụm từ Tiếng Anh để giọng đọc Tiếng Anh bản xứ (en-US) phát âm tự nhiên, chuẩn xác nhất
-   * (Ví dụ: ChatGPT -> Chat G P T, OpenAI -> Open A I, CPU -> C P U, USB -> U S B)
+   * (Ví dụ: ScratchJr -> Scratch Junior, ChatGPT -> Chat G.P.T., OpenAI -> Open A.I., AI -> A.I., CPU -> C.P.U., USB -> U.S.B.)
    */
   private formatEnglishChunkForNativePronunciation(enText: string): string {
     const formatted = String(enText || '')
       .normalize('NFC')
-      .replace(/\bchat\s*[-_.]?\s*gpt\b/gi, 'Chat G P T')
-      .replace(/\bopen\s*[-_.]?\s*ai\b/gi, 'Open A I')
+      .replace(/\bscratch\s*[-_.]?\s*jr\b/gi, 'Scratch Junior')
+      .replace(/\bgoogle\s*[-_.]?\s*maps\b/gi, 'Google Maps')
+      .replace(/\bchat\s*[-_.]?\s*gpt\b/gi, 'Chat G.P.T.')
+      .replace(/\bopen\s*[-_.]?\s*ai\b/gi, 'Open A.I.')
       .replace(/\byou\s*[-_.]?\s*tube\b/gi, 'YouTube')
       .replace(/\bpower\s*[-_.]?\s*point\b/gi, 'PowerPoint')
       .replace(/\bone\s*[-_.]?\s*drive\b/gi, 'OneDrive')
@@ -379,25 +509,25 @@ class SoundSynthesizer {
       .replace(/\balt\b/gi, 'Alt')
       .replace(/\besc\b/gi, 'Escape')
       .replace(/\bdel\b/gi, 'Delete')
-      .replace(/\bcpu\b/gi, 'C P U')
-      .replace(/\bgpu\b/gi, 'G P U')
-      .replace(/\busb\b/gi, 'U S B')
-      .replace(/\bssd\b/gi, 'S S D')
-      .replace(/\bhdd\b/gi, 'H D D')
-      .replace(/\bhdmi\b/gi, 'H D M I')
-      .replace(/\bvga\b/gi, 'V G A')
-      .replace(/\blcd\b/gi, 'L C D')
-      .replace(/\bhtml\b/gi, 'H T M L')
-      .replace(/\bcss\b/gi, 'C S S')
-      .replace(/\burl\b/gi, 'U R L')
-      .replace(/\bhttps\b/gi, 'H T T P S')
-      .replace(/\bhttp\b/gi, 'H T T P')
-      .replace(/\bwww\b/gi, 'W W W')
-      .replace(/\bpdf\b/gi, 'P D F')
-      .replace(/\biot\b/gi, 'I O T')
-      .replace(/\bqr\b/gi, 'Q R')
-      .replace(/\bai\b/g, 'A I')
-      .replace(/\bAI\b/g, 'A I');
+      .replace(/\bcpu\b/gi, 'C.P.U.')
+      .replace(/\bgpu\b/gi, 'G.P.U.')
+      .replace(/\busb\b/gi, 'U.S.B.')
+      .replace(/\bssd\b/gi, 'S.S.D.')
+      .replace(/\bhdd\b/gi, 'H.D.D.')
+      .replace(/\bhdmi\b/gi, 'H.D.M.I.')
+      .replace(/\bvga\b/gi, 'V.G.A.')
+      .replace(/\blcd\b/gi, 'L.C.D.')
+      .replace(/\bhtml\b/gi, 'H.T.M.L.')
+      .replace(/\bcss\b/gi, 'C.S.S.')
+      .replace(/\burl\b/gi, 'U.R.L.')
+      .replace(/\bhttps\b/gi, 'H.T.T.P.S.')
+      .replace(/\bhttp\b/gi, 'H.T.T.P.')
+      .replace(/\bwww\b/gi, 'W.W.W.')
+      .replace(/\bpdf\b/gi, 'P.D.F.')
+      .replace(/\biot\b/gi, 'I.O.T.')
+      .replace(/\bqr\b/gi, 'Q.R.')
+      .replace(/\bgps\b/gi, 'G.P.S.')
+      .replace(/\bai\b/gi, 'A.I.');
 
     return formatted.replace(/\s+/g, ' ').trim();
   }
@@ -415,7 +545,10 @@ class SoundSynthesizer {
       // Loại bỏ ký hiệu markdown nhấn mạnh như *không*, **quan trọng**, _từ_ để máy không đọc thành chữ "nhân" hay "sao"
       .replace(/\*+([^*]+)\*+/g, '$1')
       .replace(/_+([^_]+)_+/g, '$1')
-      .replace(/[“”"']/g, ' ')
+      // Giữ dấu nháy đơn trong từ viết tắt tiếng Anh (don't, it's) nhưng loại bỏ dấu ngoặc kép bao quanh
+      .replace(/([A-Za-z])’([A-Za-z])/g, "$1'$2")
+      .replace(/[“”"]/g, ' ')
+      .replace(/(^|\s)['‘’]|['‘’](\s|$)/g, ' ')
       .replace(/[()[\]{}]/g, ', ')
       // Chuyển dấu gạch chéo giữa các chữ (VD: lên/xuống, đúng/sai, treo/chưa) thành " hoặc " để đọc rõ ràng chuẩn tiếng Việt
       .replace(/([A-Za-zÀ-ỹ]+)\s*\/\s*([A-Za-zÀ-ỹ]+)/g, '$1 hoặc $2')
@@ -508,7 +641,7 @@ class SoundSynthesizer {
   /**
    * Tách văn bản thành các phân đoạn SONG NGỮ (Tiếng Việt 'vi' & Tiếng Anh 'en'):
    * - Phần tiếng Việt được đọc bằng giọng Tiếng Việt chuẩn ('vi')
-   * - Phần tiếng Anh (từ đơn như ChatGPT, YouTube, Scroll wheel, Drag and drop, hoặc cả câu tiếng Anh) được đọc bằng giọng Tiếng Anh bản xứ ('en')!
+   * - Phần tiếng Anh (từ đơn như Google Maps, ScratchJr, ChatGPT, YouTube, Scroll wheel, Drag and drop, hoặc cả câu tiếng Anh) được đọc bằng giọng Tiếng Anh bản xứ ('en')!
    */
   public tokenizeBilingualSpeech(rawText: string): BilingualSpeechChunk[] {
     const cleaned = this.preprocessTextBeforeTokenization(rawText);
@@ -526,23 +659,70 @@ class SoundSynthesizer {
       const words = sentence.split(/\s+/).filter(Boolean);
       if (words.length === 0) continue;
 
+      // Kiểm tra xem câu này có phải đang viết IN HOA TOÀN BỘ (như tiêu đề bài học "BÀI 4: LÀM QUEN VỚI...") hay không
+      const lettersOnly = sentence.replace(/[^A-Za-zÀ-ỹ]/g, '');
+      const isAllCapsSentence =
+        lettersOnly.length >= 4 && lettersOnly === lettersOnly.toUpperCase();
+
       // Bước 1: Phân loại từng từ ('vi' | 'en')
       const wordLangs: Array<'vi' | 'en'> = words.map((w, idx) => {
         const nfcW = w.normalize('NFC');
         const stripped = nfcW.replace(/^[^A-Za-zÀ-ỹ0-9]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
         if (!stripped) return 'vi';
 
-        // Nếu là nhãn đáp án A, B, C, D đi ngay sau từ "Đáp án" hoặc ở đầu câu ngắn -> giữ ở luồng tiếng Việt
+        // Nếu là nhãn đáp án A, B, C, D đi sau "Đáp án", "Phương án", "Câu" hoặc có dấu hai chấm / dấu chấm (VD: "A:", "B.") -> LUÔN giữ ở luồng tiếng Việt để không bao giờ bị đọc thành mạo từ "uh" trong tiếng Anh!
         if (/^[ABCD]$/i.test(stripped)) {
+          const hasLabelPunctuation = /[.:)]$/.test(nfcW);
           const prevWord =
             idx > 0
               ? words[idx - 1].normalize('NFC').toLowerCase().replace(/[^a-zà-ỹ]/gi, '')
               : '';
-          if (prevWord === 'án' || prevWord === 'an' || prevWord === 'câu' || prevWord === 'cau') {
+          if (
+            hasLabelPunctuation ||
+            prevWord === 'án' ||
+            prevWord === 'an' ||
+            prevWord === 'câu' ||
+            prevWord === 'cau' ||
+            prevWord === 'chọn' ||
+            prevWord === 'chon' ||
+            prevWord === 'mục' ||
+            prevWord === 'muc' ||
+            prevWord === 'hình' ||
+            prevWord === 'hinh' ||
+            prevWord === 'lớp' ||
+            prevWord === 'lop'
+          ) {
             return 'vi';
           }
-          const nextWord = idx + 1 < words.length ? words[idx + 1] : '';
-          if (nextWord && this.isEnglishWordToken(nextWord)) {
+          return 'vi';
+        }
+
+        // Nhận diện chính xác từ "AI" (Trí tuệ nhân tạo) kể cả trong tiêu đề IN HOA (VD: "BÀI 10: SÁNG TẠO HÌNH ẢNH VỚI AI")
+        if (stripped.toUpperCase() === 'AI') {
+          if (!isAllCapsSentence && stripped === 'AI') {
+            return 'en';
+          }
+          const prevWord =
+            idx > 0
+              ? words[idx - 1].normalize('NFC').toLowerCase().replace(/[^a-zà-ỹ]/gi, '')
+              : '';
+          if (
+            [
+              'với',
+              'bằng',
+              'của',
+              'tạo',
+              'dụng',
+              'nghệ',
+              'cụ',
+              'mềm',
+              'hình',
+              'bởi',
+              'chatbot',
+              'gemini',
+              'open',
+            ].includes(prevWord)
+          ) {
             return 'en';
           }
           return 'vi';
@@ -552,27 +732,32 @@ class SoundSynthesizer {
           return 'vi';
         }
 
-        if (this.isEnglishWordToken(stripped)) {
+        if (this.isEnglishWordToken(stripped, isAllCapsSentence)) {
           return 'en';
         }
 
         return 'vi';
       });
 
-      // Bước 2: Làm mượt ngữ cảnh cho các từ nối tiếng Anh (VD: "Drag and drop", "Click on", "Zoom in", "Recycle Bin")
+      // Bước 2: Làm mượt ngữ cảnh cho các từ nối tiếng Anh (VD: "Drag and drop", "Click on", "Zoom in", "Recycle Bin", "Google Map", "Turn on")
+      // Nhưng KHÔNG bao giờ gộp nếu ở giữa có dấu hai chấm ':' hoặc dấu chấm phẩy ';' (ví dụ: "Đáp án A: Google Maps")
       for (let pass = 0; pass < 2; pass++) {
         for (let i = 0; i < words.length; i++) {
-          const stripped = words[i]
-            .normalize('NFC')
-            .replace(/^[^A-Za-zÀ-ỹ0-9]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
+          const nfcW = words[i].normalize('NFC');
+          const stripped = nfcW.replace(/^[^A-Za-zÀ-ỹ0-9]+|[^A-Za-zÀ-ỹ0-9]+$/g, '');
           const lower = stripped.toLowerCase();
-          if (!this.hasVietnameseDiacritics(stripped)) {
-            const prevIsEn = i > 0 && wordLangs[i - 1] === 'en';
-            const nextIsEn = i + 1 < words.length && wordLangs[i + 1] === 'en';
+          if (!this.hasVietnameseDiacritics(stripped) && !/^[ABCD]$/i.test(stripped)) {
+            const prevHasHardBreak = i > 0 && /[:;]$/.test(words[i - 1]);
+            const currHasHardBreak = /[:;]$/.test(nfcW);
+            const prevIsEn = i > 0 && wordLangs[i - 1] === 'en' && !prevHasHardBreak;
+            const nextIsEn = i + 1 < words.length && wordLangs[i + 1] === 'en' && !currHasHardBreak;
 
-            if (prevIsEn && nextIsEn) {
+            if (prevIsEn && nextIsEn && !SoundSynthesizer.COMMON_VI_UNACCENTED.has(lower)) {
               wordLangs[i] = 'en';
-            } else if ((prevIsEn || nextIsEn) && SoundSynthesizer.AMBIGUOUS_EN_CONNECTORS.has(lower)) {
+            } else if (
+              (prevIsEn || nextIsEn) &&
+              SoundSynthesizer.AMBIGUOUS_EN_CONNECTORS.has(lower)
+            ) {
               wordLangs[i] = 'en';
             } else if (prevIsEn && /^\d+$/.test(stripped)) {
               wordLangs[i] = 'en';
@@ -582,30 +767,12 @@ class SoundSynthesizer {
       }
 
       // Bước 3: Gộp các từ liên tiếp cùng ngôn ngữ thành các chunk hoàn chỉnh
+      // Đồng thời tách chunk nếu gặp dấu hai chấm ':' để giọng đọc nghỉ nhịp tự nhiên
       let currentLang: 'vi' | 'en' = wordLangs[0];
       let currentWords: string[] = [words[0]];
 
-      for (let i = 1; i < words.length; i++) {
-        if (wordLangs[i] === currentLang) {
-          currentWords.push(words[i]);
-        } else {
-          const textJoined = currentWords.join(' ').trim();
-          if (textJoined) {
-            const formattedChunk: BilingualSpeechChunk = {
-              lang: currentLang,
-              text:
-                currentLang === 'en'
-                  ? this.formatEnglishChunkForNativePronunciation(textJoined)
-                  : textJoined,
-            };
-            allChunks.push(...this.splitLongChunkSafely(formattedChunk));
-          }
-          currentLang = wordLangs[i];
-          currentWords = [words[i]];
-        }
-      }
-
-      if (currentWords.length > 0) {
+      const flushCurrentWords = () => {
+        if (currentWords.length === 0) return;
         const textJoined = currentWords.join(' ').trim();
         if (textJoined) {
           const formattedChunk: BilingualSpeechChunk = {
@@ -617,7 +784,21 @@ class SoundSynthesizer {
           };
           allChunks.push(...this.splitLongChunkSafely(formattedChunk));
         }
+        currentWords = [];
+      };
+
+      for (let i = 1; i < words.length; i++) {
+        const prevEndedWithColon = /[:]$/.test(words[i - 1]);
+        if (wordLangs[i] === currentLang && !prevEndedWithColon) {
+          currentWords.push(words[i]);
+        } else {
+          flushCurrentWords();
+          currentLang = wordLangs[i];
+          currentWords = [words[i]];
+        }
       }
+
+      flushCurrentWords();
     }
 
     return allChunks;
@@ -715,7 +896,7 @@ class SoundSynthesizer {
   }
 
   /**
-   * Tải và giải mã AudioBuffer từ dịch vụ TTS Song Ngữ (/api/tts) để phát qua bộ khuếch đại GainNode 3.2x + Vocal EQ
+   * Tải và giải mã AudioBuffer từ dịch vụ TTS Song Ngữ (/api/tts) để phát qua bộ khuếch đại GainNode 3.6x + Vocal EQ
    */
   private async fetchChunkAudioBuffer(
     chunk: BilingualSpeechChunk,
@@ -758,8 +939,8 @@ class SoundSynthesizer {
    */
   private getEffectivePlaybackRate(targetRate: number, lang: 'vi' | 'en'): number {
     // Với AudioBuffer của Google TTS, tốc độ gốc (1.0) tương đương khoảng 0.78 trên thang của ứng dụng
-    const normalized = Math.max(0.76, Math.min(1.12, targetRate / 0.75));
-    return lang === 'en' ? Math.max(0.8, normalized * 0.96) : normalized;
+    const normalized = Math.max(0.76, Math.min(1.1, targetRate / 0.75));
+    return lang === 'en' ? Math.max(0.82, normalized * 0.95) : normalized;
   }
 
   /**
@@ -927,7 +1108,7 @@ class SoundSynthesizer {
   }
 
   /**
-   * Đọc tuần tự danh sách các mệnh đề với âm lượng TO RÕ RÀNG (khuếch đại 320% qua Web Audio GainNode + Vocal Presence EQ)
+   * Đọc tuần tự danh sách các mệnh đề với âm lượng TO RÕ RÀNG (khuếch đại 360% qua Web Audio GainNode + Vocal Presence EQ)
    * và phát âm chuẩn xác tuyệt đối cả Tiếng Việt (vi-VN) lẫn Tiếng Anh bản xứ (en-US).
    */
   private speakSegmentsSequentially(
@@ -974,7 +1155,7 @@ class SoundSynthesizer {
 
     const sessionId = ++this.currentSpeechSessionId;
     const pauseBetweenSegments = options?.pauseMsBetweenSegments ?? 300;
-    const pauseBetweenInlineLangSwitch = 35; // Chuyển ngữ mượt mà trong cùng 1 câu
+    const pauseBetweenInlineLangSwitch = 70; // Khoảng đệm tách biệt rõ ràng giữa Tiếng Việt và Tiếng Anh
     const targetRate = options?.rateOverride ?? this.speechRate;
     const ctx = this.getContext();
 
@@ -1008,8 +1189,11 @@ class SoundSynthesizer {
       const bufferPromise = prefetchedPromises[currentIndex];
       currentIndex++;
 
+      const endsWithClausePunct = /[,:;–—]$/.test(item.chunk.text.trim());
       const nextPauseMs = item.isEndOfSegment
         ? pauseBetweenSegments
+        : endsWithClausePunct
+        ? 190
         : pauseBetweenInlineLangSwitch;
 
       const scheduleNext = () => {
@@ -1027,7 +1211,7 @@ class SoundSynthesizer {
         return;
       }
 
-      // Ưu tiên số 1: Phát AudioBuffer chất lượng cao qua bộ khuếch đại GainNode 3.2x + Vocal Presence EQ + Compressor
+      // Ưu tiên số 1: Phát AudioBuffer chất lượng cao qua bộ khuếch đại GainNode 3.6x + Vocal Presence EQ + Compressor
       if (audioBuffer && ctx) {
         try {
           if (ctx.state === 'suspended') {
@@ -1167,10 +1351,10 @@ class SoundSynthesizer {
   }
 
   /**
-   * Phát âm thanh TÓM TẮT NỘI DUNG BÀI HỌC theo đúng trình tự 3 phần chuẩn xác:
+   * Phát âm thanh TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC ngắn gọn, súc tích, bao quát Yêu cầu cần đạt:
    * 1. Đầu tiên là âm thanh TÊN BÀI HỌC ("Tên bài học: ...")
-   * 2. Tiếp theo là cụm tiêu đề "Nội dung tóm tắt bài học"
-   * 3. Tiếp theo là PHẦN NỘI DUNG CẦN TÓM TẮT (tổng quan, đầy đủ từng mục trọng tâm không bỏ sót ý nào, và ghi nhớ trọng tâm)
+   * 2. Tiếp theo là cụm tiêu đề "Nội dung trọng tâm bài học"
+   * 3. Tiếp theo là các ý trọng tâm cốt lõi bao quát Yêu cầu cần đạt của bài học (ngắn gọn, súc tích, không dài dòng)
    */
   public speakLessonSummary(
     summary: LessonSummaryData,
@@ -1196,38 +1380,38 @@ class SoundSynthesizer {
     segments.push(`Tên bài học: ${cleanTitle}.`);
 
     // 2. Tiếp theo: Cụm giới thiệu "Nội dung tóm tắt bài học"
-    segments.push('Nội dung tóm tắt bài học.');
+    segments.push('Nội dung tóm tắt trọng tâm bài học.');
 
-    // 3. Tiếp theo: Phần nội dung cần tóm tắt (không bỏ sót bất kỳ nội dung nào)
-    if (summary.overview && summary.overview.trim()) {
-      segments.push(repairTruncatedVietnameseText(summary.overview.trim()));
-    }
-
+    // 3. Tiếp theo: Chỉ đọc các ý trọng tâm cô đọng bao quát Yêu cầu cần đạt (không lặp lại dài dòng)
+    const corePoints: string[] = [];
     if (Array.isArray(summary.sections)) {
-      summary.sections.forEach((sec) => {
-        const heading = repairTruncatedVietnameseText(String(sec.heading || '').trim());
-        if (heading) {
-          segments.push(`${heading}.`);
-        }
+      summary.sections.slice(0, 3).forEach((sec) => {
         if (Array.isArray(sec.points)) {
-          sec.points.forEach((pt) => {
+          sec.points.slice(0, 2).forEach((pt) => {
             const cleanPt = repairTruncatedVietnameseText(String(pt || '').trim());
             if (cleanPt) {
-              segments.push(cleanPt.endsWith('.') ? cleanPt : `${cleanPt}.`);
+              corePoints.push(cleanPt.endsWith('.') ? cleanPt : `${cleanPt}.`);
             }
           });
         }
       });
     }
 
+    if (corePoints.length > 0) {
+      segments.push(...corePoints);
+    } else if (summary.overview && summary.overview.trim()) {
+      const cleanOv = repairTruncatedVietnameseText(summary.overview.trim());
+      segments.push(cleanOv.endsWith('.') ? cleanOv : `${cleanOv}.`);
+    }
+
     if (summary.keyTakeaway && summary.keyTakeaway.trim()) {
       const cleanTakeaway = repairTruncatedVietnameseText(summary.keyTakeaway.trim());
-      segments.push(`Ghi nhớ trọng tâm: ${cleanTakeaway}`);
+      segments.push(`Yêu cầu cần đạt: ${cleanTakeaway}`);
     }
 
     this.speakSegmentsSequentially(segments, {
       interrupt: true,
-      pauseMsBetweenSegments: 350,
+      pauseMsBetweenSegments: 320,
       onStart: callbacks?.onStart,
       onEnd: callbacks?.onEnd,
     });
