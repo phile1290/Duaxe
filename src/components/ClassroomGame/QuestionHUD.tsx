@@ -403,31 +403,31 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
         )}
       </div>
 
-      {/* 2. Question Content Area (Cỡ chữ lớn, rõ ràng + Đọc văn bản chuẩn tiếng Việt & tiếng Anh) */}
+      {/* 2. Question Content Area (Cỡ chữ TO, RÕ RÀNG cho học sinh nhìn từ xa + Đọc văn bản chuẩn tiếng Việt & tiếng Anh) */}
       <div
-        className={`flex flex-col gap-2 bg-slate-950/85 border-2 ${
+        className={`flex flex-col gap-2.5 bg-slate-950/90 border-2 ${
           question.isAdvanced || question.difficulty === 'nang_cao'
             ? 'border-purple-400/85 shadow-[0_0_18px_rgba(168,85,247,0.3)]'
             : 'border-slate-800'
-        } rounded-2xl p-3 sm:p-3.5 shrink-0`}
+        } rounded-2xl p-3.5 sm:p-4 shrink-0`}
       >
         <div className="flex items-center justify-between gap-1.5 flex-wrap">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <span className="text-xs sm:text-sm bg-amber-400 text-slate-950 font-black px-2.5 py-0.5 rounded-lg shrink-0">
+            <span className="text-sm sm:text-base bg-amber-400 text-slate-950 font-black px-3 py-1 rounded-xl shrink-0 shadow">
               CÂU HỎI {questionNumber}
             </span>
             {(question.isAdvanced || question.difficulty === 'nang_cao') && (
-              <span className="text-xs bg-gradient-to-r from-purple-500 to-pink-500 text-white font-black px-2.5 py-0.5 rounded-lg shrink-0 shadow">
+              <span className="text-xs sm:text-sm bg-gradient-to-r from-purple-500 to-pink-500 text-white font-black px-3 py-1 rounded-xl shrink-0 shadow">
                 🌟 CÂU HỎI NÂNG CAO
               </span>
             )}
           </div>
 
           {/* Tốc độ đọc (Rất chậm 0.62x • Chậm rõ 0.72x • Vừa 0.82x) + Nút Đọc Văn Bản Câu Hỏi & 4 Đáp Án */}
-          <div className="flex items-center gap-1 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <div
               title="Tùy chỉnh tốc độ đọc giọng nói (Mặc định: Chậm rõ 0.72x, Âm lượng tối đa 100%)"
-              className="flex items-center bg-slate-900 border border-slate-700 rounded-xl p-0.5 text-[10px] font-black"
+              className="flex items-center bg-slate-900 border border-slate-700 rounded-xl p-0.5 text-xs font-black"
             >
               {[
                 { label: 'Rất chậm', rate: 0.62 },
@@ -438,7 +438,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
                   key={item.rate}
                   type="button"
                   onClick={() => handleChangeSpeechRate(item.rate)}
-                  className={`px-2 py-0.5 rounded-lg transition-all cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
                     Math.abs(speechRate - item.rate) < 0.03
                       ? 'bg-amber-400 text-slate-950 shadow'
                       : 'text-slate-300 hover:text-white'
@@ -453,7 +453,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
               type="button"
               onClick={handleReadFullQuestionAndOptions}
               title="Máy đọc to, chậm rãi, rõ ràng câu hỏi và 4 đáp án (chuẩn cả tiếng Việt và tiếng Anh)"
-              className={`px-2.5 py-1 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer shadow border ${
+              className={`px-3 py-1.5 rounded-xl text-xs sm:text-sm font-black flex items-center gap-1.5 transition-all cursor-pointer shadow border ${
                 isSpeakingText
                   ? 'bg-emerald-500 text-slate-950 border-white animate-pulse'
                   : 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-400'
@@ -488,7 +488,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
             });
           }}
           title="Bấm vào văn bản câu hỏi để nghe máy đọc câu hỏi"
-          className="text-base sm:text-lg xl:text-xl font-black text-white leading-snug break-words cursor-pointer hover:text-amber-200 transition-colors"
+          className="text-xl sm:text-2xl lg:text-[26px] xl:text-[28px] font-black text-white leading-snug tracking-tight break-words cursor-pointer hover:text-amber-200 transition-colors"
         >
           {displayQuestionText}
         </h2>
@@ -500,10 +500,10 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
         )}
       </div>
 
-      {/* 3. Các Đáp Án A, B, C, D Đặt Dọc Từ Trên Xuống Ở Cột Trái 1/3 */}
+      {/* 3. Các Đáp Án A, B, C, D Đặt Dọc Ở Khung 2/3 Màn Hình Với Kích Thước Chữ To Rõ Ràng */}
       <div
         className={`flex-1 flex flex-col justify-between ${
-          !showQuestionImage && uniformOptionVisuals ? 'grid grid-cols-2 gap-2' : 'gap-2 sm:gap-2.5'
+          !showQuestionImage && uniformOptionVisuals ? 'grid grid-cols-2 gap-2.5' : 'gap-2.5 sm:gap-3'
         }`}
       >
         {cleanOptions.map((cleanOpt, idx) => {
@@ -520,8 +520,8 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
                   handleSelectAnswer(idx);
                 }
               }}
-              className={`group w-full flex flex-col justify-center gap-1.5 p-2.5 sm:p-3.5 rounded-2xl ${col.bg} border-2 ${col.border} text-white font-bold text-left transition-all active:scale-[0.98] shadow-lg cursor-pointer ${
-                !isQuestionStarted ? 'opacity-80 ring-1 ring-white/20' : ''
+              className={`group w-full flex flex-col justify-center gap-2 p-3 sm:p-4 rounded-2xl ${col.bg} border-2 ${col.border} text-white font-bold text-left transition-all active:scale-[0.99] shadow-lg cursor-pointer ${
+                !isQuestionStarted ? 'opacity-85 ring-1 ring-white/20' : ''
               }`}
             >
               {!showQuestionImage && uniformOptionVisuals && (
@@ -535,14 +535,14 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
                 />
               )}
 
-              <div className="flex items-start justify-between gap-2 w-full">
-                <div className="flex items-start gap-2.5 flex-1 min-w-0">
+              <div className="flex items-center justify-between gap-3 w-full">
+                <div className="flex items-center gap-3 flex-1 min-w-0">
                   <span
-                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl ${col.badge} flex items-center justify-center text-sm sm:text-base font-black shrink-0 shadow border border-white/20 mt-0.5`}
+                    className={`w-9 h-9 sm:w-10 sm:h-10 xl:w-11 xl:h-11 rounded-xl ${col.badge} flex items-center justify-center text-base sm:text-lg xl:text-xl font-black shrink-0 shadow-md border-2 border-white/25`}
                   >
                     {col.label}
                   </span>
-                  <span className="text-sm sm:text-base xl:text-lg flex-1 font-extrabold leading-snug break-words">
+                  <span className="text-lg sm:text-xl lg:text-[22px] xl:text-2xl flex-1 font-black leading-snug break-words">
                     {cleanOpt}
                   </span>
                 </div>
@@ -552,9 +552,9 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
                   type="button"
                   onClick={(e) => handleReadSingleOption(e, col.label, cleanOpt)}
                   title={`Nghe đọc đáp án ${col.label}`}
-                  className="p-1.5 rounded-xl bg-black/25 hover:bg-black/45 text-white/90 hover:text-amber-300 border border-white/20 shrink-0 transition-colors cursor-pointer"
+                  className="p-2 rounded-xl bg-black/25 hover:bg-black/45 text-white/95 hover:text-amber-300 border border-white/25 shrink-0 transition-colors cursor-pointer"
                 >
-                  <Volume2 className="w-4 h-4" />
+                  <Volume2 className="w-5 h-5" />
                 </button>
               </div>
             </div>

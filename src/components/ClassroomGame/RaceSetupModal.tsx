@@ -959,7 +959,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     currentGradeGroupId
   );
 
-  // Render khối TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC đặt ngay phía trên nút Bắt đầu trò chơi
+  // Render khối TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC (MỨC TRUNG BÌNH - ĐẦY ĐỦ 100% KIẾN THỨC) đặt ngay phía trên nút Bắt đầu trò chơi
   const renderLessonSummaryBox = () => (
     <div className="bg-gradient-to-br from-emerald-950/90 via-teal-950/85 to-slate-900 border-2 border-emerald-400/80 p-3 sm:p-4 rounded-2xl space-y-2.5 shadow-xl">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -969,10 +969,10 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
           </div>
           <div className="min-w-0">
             <h4 className="text-xs sm:text-sm font-black text-emerald-300 uppercase tracking-wide">
-              TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC (BAO QUÁT YÊU CẦU CẦN ĐẠT)
+              TÓM TẮT TRỌNG TÂM BÀI HỌC (MỨC TRUNG BÌNH • ĐẦY ĐỦ 100% KIẾN THỨC)
             </h4>
             <p className="text-[10px] sm:text-[11px] text-emerald-100/85">
-              Tóm tắt ngắn gọn, súc tích các nội dung trọng tâm bao quát Yêu cầu cần đạt của bài học và phát âm thanh chuẩn Tiếng Việt & Tiếng Anh
+              Độ dài mức trung bình vừa phải, đảm bảo đầy đủ toàn bộ kiến thức trọng tâm không bỏ sót và phát âm thanh chuẩn Tiếng Việt & Tiếng Anh
             </p>
           </div>
         </div>
@@ -1033,7 +1033,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       )}
 
       {lessonSummary && (
-        <div className="bg-slate-950/90 border border-emerald-500/50 rounded-xl p-3 space-y-2.5 max-h-60 overflow-y-auto text-left">
+        <div className="bg-slate-950/90 border border-emerald-500/50 rounded-xl p-3 space-y-2.5 max-h-64 overflow-y-auto text-left">
           {/* 1. Tên bài học */}
           <div className="border-b border-slate-800 pb-2">
             <div className="text-[10px] font-black text-amber-400 uppercase tracking-wider">
@@ -1044,11 +1044,17 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
             </div>
           </div>
 
-          {/* 2. Nội dung trọng tâm bao quát Yêu cầu cần đạt */}
+          {/* 2. Nội dung tóm tắt bài học ở mức trung bình, đầy đủ 100% kiến thức */}
           <div className="space-y-2">
             <div className="text-[10px] font-black text-emerald-400 uppercase tracking-wider">
-              2. NỘI DUNG TRỌNG TÂM (BAO QUÁT YÊU CẦU CẦN ĐẠT CỦA BÀI HỌC):
+              2. NỘI DUNG TÓM TẮT BÀI HỌC (MỨC TRUNG BÌNH • ĐẦY ĐỦ 100% KIẾN THỨC TRỌNG TÂM):
             </div>
+
+            {lessonSummary.overview && (
+              <div className="text-xs text-slate-200 font-semibold bg-slate-900/90 border border-slate-800 rounded-lg p-2 leading-relaxed">
+                {lessonSummary.overview}
+              </div>
+            )}
 
             {Array.isArray(lessonSummary.sections) && lessonSummary.sections.length > 0 && (
               <div className="space-y-2">
@@ -1076,7 +1082,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
 
             {lessonSummary.keyTakeaway && (
               <div className="bg-amber-950/60 border border-amber-400/50 rounded-xl p-2.5 text-xs text-amber-200 font-bold leading-relaxed">
-                🎯 <strong className="text-amber-300 uppercase">Yêu cầu cần đạt:</strong>{' '}
+                🎯 <strong className="text-amber-300 uppercase">Ghi nhớ & Yêu cầu cần đạt:</strong>{' '}
                 {lessonSummary.keyTakeaway}
               </div>
             )}

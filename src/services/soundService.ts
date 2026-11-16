@@ -1351,10 +1351,10 @@ class SoundSynthesizer {
   }
 
   /**
-   * Phát âm thanh TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC ngắn gọn, súc tích, bao quát Yêu cầu cần đạt:
+   * Phát âm thanh TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC ở mức độ TRUNG BÌNH (đầy đủ 100% kiến thức, không bỏ sót bất kỳ kiến thức nào):
    * 1. Đầu tiên là âm thanh TÊN BÀI HỌC ("Tên bài học: ...")
-   * 2. Tiếp theo là cụm tiêu đề "Nội dung trọng tâm bài học"
-   * 3. Tiếp theo là các ý trọng tâm cốt lõi bao quát Yêu cầu cần đạt của bài học (ngắn gọn, súc tích, không dài dòng)
+   * 2. Tiếp theo là cụm tiêu đề "Nội dung tóm tắt bài học"
+   * 3. Tiếp theo là PHẦN NỘI DUNG CẦN TÓM TẮT (khái quát mục tiêu, đầy đủ tất cả các mục và kiến thức trọng tâm không bỏ sót ý nào, và ghi nhớ yêu cầu cần đạt)
    */
   public speakLessonSummary(
     summary: LessonSummaryData,
@@ -1380,33 +1380,34 @@ class SoundSynthesizer {
     segments.push(`Tên bài học: ${cleanTitle}.`);
 
     // 2. Tiếp theo: Cụm giới thiệu "Nội dung tóm tắt bài học"
-    segments.push('Nội dung tóm tắt trọng tâm bài học.');
+    segments.push('Nội dung tóm tắt bài học.');
 
-    // 3. Tiếp theo: Chỉ đọc các ý trọng tâm cô đọng bao quát Yêu cầu cần đạt (không lặp lại dài dòng)
-    const corePoints: string[] = [];
+    // 3. Tiếp theo: Phần nội dung cần tóm tắt ở mức trung bình, đảm bảo đầy đủ 100% kiến thức không bỏ sót
+    if (summary.overview && summary.overview.trim()) {
+      const cleanOv = repairTruncatedVietnameseText(summary.overview.trim());
+      segments.push(cleanOv.endsWith('.') ? cleanOv : `${cleanOv}.`);
+    }
+
     if (Array.isArray(summary.sections)) {
-      summary.sections.slice(0, 3).forEach((sec) => {
+      summary.sections.forEach((sec) => {
+        const heading = repairTruncatedVietnameseText(String(sec.heading || '').trim());
+        if (heading) {
+          segments.push(heading.endsWith('.') ? heading : `${heading}.`);
+        }
         if (Array.isArray(sec.points)) {
-          sec.points.slice(0, 2).forEach((pt) => {
+          sec.points.forEach((pt) => {
             const cleanPt = repairTruncatedVietnameseText(String(pt || '').trim());
             if (cleanPt) {
-              corePoints.push(cleanPt.endsWith('.') ? cleanPt : `${cleanPt}.`);
+              segments.push(cleanPt.endsWith('.') ? cleanPt : `${cleanPt}.`);
             }
           });
         }
       });
     }
 
-    if (corePoints.length > 0) {
-      segments.push(...corePoints);
-    } else if (summary.overview && summary.overview.trim()) {
-      const cleanOv = repairTruncatedVietnameseText(summary.overview.trim());
-      segments.push(cleanOv.endsWith('.') ? cleanOv : `${cleanOv}.`);
-    }
-
     if (summary.keyTakeaway && summary.keyTakeaway.trim()) {
       const cleanTakeaway = repairTruncatedVietnameseText(summary.keyTakeaway.trim());
-      segments.push(`Yêu cầu cần đạt: ${cleanTakeaway}`);
+      segments.push(`Ghi nhớ trọng tâm và yêu cầu cần đạt: ${cleanTakeaway}`);
     }
 
     this.speakSegmentsSequentially(segments, {

@@ -375,12 +375,12 @@ export const ClassroomGameView: React.FC = () => {
         </div>
       </header>
 
-      {/* 2. BỐ CỤC KHUNG LÀM VIỆC CHIA ĐÔI MÀN HÌNH:
-          - NỬA BÊN TRÁI MÀN HÌNH (lg:w-1/2 - 50%): Hiển thị đầy đủ, rõ ràng Nội dung Câu hỏi và 4 Đáp án (A, B, C, D).
-          - NỬA BÊN PHẢI MÀN HÌNH (lg:w-1/2 - 50%): Hiển thị phần Gọi tên (Đua vịt 3D) ở phía trên và Kết quả các móc (Rừng Cổ Thụ 10 Móc có thanh cuộn ngang ở dưới cùng) ở phía dưới. */}
+      {/* 2. BỐ CỤC KHUNG LÀM VIỆC CHIA THEO TỶ LỆ 2/3 VÀ 1/3:
+          - BÊN TRÁI (2/3 MÀN HÌNH - lg:w-2/3): Hiển thị Nội dung Câu hỏi và 4 Đáp án (A, B, C, D) với kích thước chữ to, rõ ràng để học sinh nhìn thấy rõ.
+          - BÊN PHẢI (1/3 MÀN HÌNH - lg:w-1/3): Hiển thị phần Gọi tên (Đua vịt 3D) ở phía trên và Kết quả các móc (Rừng Cổ Thụ 10 Móc có thanh cuộn ngang ở dưới cùng) ở phía dưới. */}
       <div className="flex-1 w-full h-full flex flex-col lg:flex-row gap-2.5 p-2 overflow-y-auto lg:overflow-hidden relative min-h-0 bg-slate-950">
-        {/* NỬA BÊN TRÁI MÀN HÌNH (50%): NỘI DUNG CÂU HỎI & CÁC ĐÁP ÁN (A, B, C, D) */}
-        <div className="w-full lg:w-1/2 lg:max-w-[50%] lg:basis-1/2 lg:h-full shrink-0 flex flex-col min-h-[400px] lg:min-h-0 z-20">
+        {/* CỘT BÊN TRÁI (2/3 MÀN HÌNH): NỘI DUNG CÂU HỎI & CÁC ĐÁP ÁN (A, B, C, D) */}
+        <div className="w-full lg:w-2/3 lg:max-w-[66.666667%] lg:basis-2/3 lg:h-full shrink-0 flex flex-col min-h-[400px] lg:min-h-0 z-20">
           {currentQuestion && gameState === 'question' ? (
             <QuestionHUD
               question={currentQuestion}
@@ -400,15 +400,15 @@ export const ClassroomGameView: React.FC = () => {
           ) : (
             <div className="w-full h-full bg-slate-900/95 border-2 border-amber-400/75 rounded-2xl p-4 flex flex-col items-center justify-center text-center gap-3 shadow-2xl">
               <Flag className="w-10 h-10 text-amber-400" />
-              <div className="text-xs font-black text-amber-300 uppercase tracking-wider">
-                Nửa Bên Trái Màn Hình: Nội Dung Câu Hỏi & Các Đáp Án
+              <div className="text-xs sm:text-sm font-black text-amber-300 uppercase tracking-wider">
+                Khung Câu Hỏi & Các Đáp Án (Tỷ Lệ 2/3 Màn Hình • Cỡ Chữ Lớn Rõ Ràng)
               </div>
-              <div className="font-black text-base sm:text-lg text-white uppercase">
+              <div className="font-black text-lg sm:text-xl text-white uppercase">
                 {currentQuiz ? displayLessonTitle : 'CHƯA CHỌN HOẶC TẠO BỘ CÂU HỎI'}
               </div>
-              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
                 {currentQuiz
-                  ? 'Nội dung câu hỏi và 4 đáp án A, B, C, D sẽ hiển thị tại nửa bên trái màn hình với cỡ chữ lớn, đầy đủ từng ký tự và thời gian 1 phút (60 giây) mỗi câu.'
+                  ? 'Nội dung câu hỏi và 4 đáp án A, B, C, D sẽ hiển thị tại khung 2/3 màn hình bên trái với kích thước chữ to, rõ nét để học sinh nhìn thấy rõ từ xa.'
                   : 'Ứng dụng không sử dụng bộ câu hỏi mẫu cố định. Vui lòng bấm "CÀI ĐẶT BÀI & TẠO CÂU HỎI BẰNG AI" để tải sách giáo khoa PDF hoặc nhập tên bài học.'}
               </p>
               <button
@@ -421,8 +421,8 @@ export const ClassroomGameView: React.FC = () => {
           )}
         </div>
 
-        {/* NỬA BÊN PHẢI MÀN HÌNH (50%): ĐUA VỊT 3D GỌI TÊN & KẾT QUẢ CÁC MÓC (CÓ THANH KÉO NGANG DƯỚI CÙNG) */}
-        <div className="w-full lg:w-1/2 lg:flex-1 lg:h-full flex-1 flex flex-col gap-2.5 min-w-0 min-h-0 overflow-hidden">
+        {/* CỘT BÊN PHẢI (1/3 MÀN HÌNH): ĐUA VỊT 3D GỌI TÊN & KẾT QUẢ CÁC MÓC (CÓ THANH KÉO NGANG DƯỚI CÙNG) */}
+        <div className="w-full lg:w-1/3 lg:max-w-[33.333333%] lg:basis-1/3 lg:flex-1 lg:h-full flex-1 flex flex-col gap-2.5 min-w-0 min-h-0 overflow-hidden">
           {/* PHÍA TRÊN: ĐUA VỊT 3D GỌI TÊN HỌC SINH */}
           <div className="w-full h-[250px] sm:h-[270px] lg:h-[45%] shrink-0 overflow-hidden">
             <ChickPickerArena
@@ -463,7 +463,7 @@ export const ClassroomGameView: React.FC = () => {
                 </h3>
               </div>
 
-              {/* CHỨC NĂNG TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC ĐẶT NGAY PHÍA TRÊN BẮT ĐẦU TRÒ CHƠI */}
+              {/* CHỨC NĂNG TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC (MỨC ĐỘ TRUNG BÌNH - ĐẦY ĐỦ 100% KIẾN THỨC) ĐẶT NGAY PHÍA TRÊN BẮT ĐẦU TRÒ CHƠI */}
               <div className="bg-gradient-to-br from-emerald-950/90 via-teal-950/85 to-slate-900 border-2 border-emerald-400/80 rounded-2xl p-3 sm:p-3.5 text-left space-y-2 shadow-lg">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
@@ -472,10 +472,10 @@ export const ClassroomGameView: React.FC = () => {
                     </div>
                     <div className="min-w-0">
                       <div className="text-xs font-black text-emerald-300 uppercase">
-                        TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC (YÊU CẦU CẦN ĐẠT)
+                        TÓM TẮT TRỌNG TÂM BÀI HỌC (MỨC TRUNG BÌNH • ĐẦY ĐỦ 100% KIẾN THỨC)
                       </div>
                       <div className="text-[10px] text-emerald-100/80">
-                        Ngắn gọn, súc tích, bao quát Yêu cầu cần đạt và phát âm thanh chuẩn Tiếng Việt & Tiếng Anh
+                        Độ dài trung bình vừa phải, đảm bảo đầy đủ mọi kiến thức trọng tâm không bỏ sót và phát âm thanh chuẩn
                       </div>
                     </div>
                   </div>
@@ -529,7 +529,7 @@ export const ClassroomGameView: React.FC = () => {
                 </div>
 
                 {activeLessonSummary ? (
-                  <div className="bg-slate-950/90 border border-emerald-500/40 rounded-xl p-2.5 space-y-2 max-h-48 overflow-y-auto text-xs">
+                  <div className="bg-slate-950/90 border border-emerald-500/40 rounded-xl p-2.5 space-y-2 max-h-52 overflow-y-auto text-xs">
                     <div className="border-b border-slate-800 pb-1.5">
                       <span className="text-[10px] font-black text-amber-400 uppercase block">
                         1. Tên bài học:
@@ -540,8 +540,13 @@ export const ClassroomGameView: React.FC = () => {
                     </div>
                     <div className="space-y-1.5">
                       <span className="text-[10px] font-black text-emerald-400 uppercase block">
-                        2. Nội dung trọng tâm (Bao quát Yêu cầu cần đạt):
+                        2. Nội dung tóm tắt bài học (Mức trung bình • Đầy đủ kiến thức):
                       </span>
+                      {activeLessonSummary.overview && (
+                        <p className="text-slate-200 font-semibold leading-relaxed bg-slate-900/80 border border-slate-800 rounded-lg p-2">
+                          {activeLessonSummary.overview}
+                        </p>
+                      )}
                       {Array.isArray(activeLessonSummary.sections) &&
                         activeLessonSummary.sections.map((sec, sIdx) => (
                           <div
@@ -560,14 +565,14 @@ export const ClassroomGameView: React.FC = () => {
                         ))}
                       {activeLessonSummary.keyTakeaway && (
                         <div className="bg-amber-950/60 border border-amber-400/50 rounded-lg p-2 text-amber-200 font-bold">
-                          🎯 Yêu cầu cần đạt: {activeLessonSummary.keyTakeaway}
+                          🎯 Ghi nhớ & Yêu cầu cần đạt: {activeLessonSummary.keyTakeaway}
                         </div>
                       )}
                     </div>
                   </div>
                 ) : (
                   <div className="text-[11px] text-slate-300 bg-slate-950/60 border border-slate-800 rounded-xl p-2">
-                    Bấm <strong>"Tóm tắt trọng tâm bài học"</strong> để AI tóm tắt ngắn gọn các nội dung trọng tâm bao quát Yêu cầu cần đạt của bài học và phát âm thanh trước khi bắt đầu trò chơi.
+                    Bấm <strong>"Tóm tắt trọng tâm bài học"</strong> để AI tóm tắt ở <strong>mức độ trung bình</strong> (đảm bảo đầy đủ 100% nội dung kiến thức, không bỏ sót kiến thức nào) và phát âm thanh trước khi bắt đầu trò chơi.
                   </div>
                 )}
               </div>

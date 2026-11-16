@@ -935,7 +935,7 @@ Nhiệm vụ của bạn:
         }
       }
 
-      // ACTION: TÓM TẮT NGẮN GỌN CÁC NỘI DUNG TRỌNG TÂM ĐỂ BAO QUÁT YÊU CẦU CẦN ĐẠT CỦA BÀI HỌC
+      // ACTION: TÓM TẮT NỘI DUNG TRỌNG TÂM BÀI HỌC Ở MỨC ĐỘ TRUNG BÌNH (ĐẦY ĐỦ 100% KIẾN THỨC - KHÔNG BỎ SÓT BẤT KỲ KIẾN THỨC NÀO)
       if (action === 'summarize-lesson') {
         const summaryParts: any[] = [];
         if (Array.isArray(pdfPageImages) && pdfPageImages.length > 0) {
@@ -963,23 +963,23 @@ Nhiệm vụ của bạn:
 
         const effectiveTitle = (resolvedLessonTitleFromToc || lessonTitle || 'BÀI HỌC').trim();
         const summarySystemInstruction = `Bạn là Chuyên gia Giáo dục Tiểu học & THCS hàng đầu tại Việt Nam.
-Nhiệm vụ của bạn là đọc thông tin bài học "${effectiveTitle}" (Môn: ${subject}, Khối ${detectedGrade} ${
+Nhiệm vụ của bạn là đọc kỹ toàn bộ bài học "${effectiveTitle}" (Môn: ${subject}, Khối ${detectedGrade} ${
           className ? `- Lớp ${className}` : ''
-        }) và các trang Sách Giáo Khoa đính kèm để TÓM TẮT CÔ ĐỌNG, NGẮN GỌN NHỮNG NỘI DUNG TRỌNG TÂM NHẤT NHẰM BAO QUÁT ĐÚNG YÊU CẦU CẦN ĐẠT CỦA BÀI HỌC.
+        }) và các trang Sách Giáo Khoa đính kèm để TÓM TẮT NỘI DUNG TRỌNG TÂM CỦA BÀI HỌC THEO PHƯƠNG ÁN ĐỘ DÀI "TRUNG BÌNH" (KHÔNG QUÁ NGẮN CŨNG KHÔNG QUÁ DÀI), NHƯNG PHẢI ĐẢM BẢO ĐẦY ĐỦ 100% NỘI DUNG KIẾN THỨC — TUYỆT ĐỐI KHÔNG ĐƯỢC BỎ SÓT BẤT KỲ MỘT KIẾN THỨC NÀO.
 
 YÊU CẦU BẮT BUỘC TUYỆT ĐỐI:
-1. NGẮN GỌN, SÚC TÍCH, ĐI THẲNG VÀO TRỌNG TÂM (TUYỆT ĐỐI KHÔNG DÀI DÒNG):
-   - Chỉ chọn lọc những kiến thức cốt lõi nhất để bao quát trọn vẹn "Yêu cầu cần đạt" (Mục tiêu cần đạt) của bài học.
-   - TUYỆT ĐỐI KHÔNG liệt kê dàn trải các tình huống dẫn nhập, không chép lại câu hỏi luyện tập hay diễn giải lan man dài dòng.
-2. CẤU TRÚC TÓM TẮT CÔ ĐỌNG:
+1. ĐẢM BẢO ĐẦY ĐỦ 100% KIẾN THỨC TRONG BÀI HỌC — KHÔNG BỎ SÓT BẤT KỲ MỘT ĐƠN VỊ KIẾN THỨC NÀO:
+   - Quét đầy đủ tất cả các mục/phần kiến thức từ đầu đến cuối bài học trong sách giáo khoa (khái niệm, ý nghĩa, quy tắc, các bước thao tác/thực hành, lưu ý an toàn và hộp Ghi nhớ / Em cần biết).
+   - Bài học có bao nhiêu mục/đơn vị kiến thức trọng tâm thì phải thể hiện đầy đủ bấy nhiêu mục trong mảng "sections", tuyệt đối không cắt bỏ mục nào hay kiến thức nào.
+2. ĐỘ DÀI MỨC TRUNG BÌNH (CÂN ĐỐI, RÕ RÀNG, KHÔNG QUÁ NGẮN SƠ SÀI VÀ KHÔNG QUÁ DÀI LAN MAN):
    - "lessonTitle": Tên bài học chính xác viết IN HOA TOÀN BỘ (Ví dụ: "${effectiveTitle.toUpperCase()}").
-   - "overview": 1 câu ngắn gọn (15 - 25 chữ) nêu rõ Yêu cầu cần đạt cốt lõi nhất của bài học.
-   - "sections": Chỉ gồm từ 2 đến tối đa 3 mục trọng tâm nhất của bài học. Mỗi mục gồm:
-     + "heading": Tên mục trọng tâm ngắn gọn (dưới 10 chữ).
-     + "points": Chỉ gồm 1 đến 2 ý cốt lõi nhất của mục đó (mỗi ý là 1 câu ngắn gọn từ 12 - 22 chữ, rõ ràng, dễ nhớ để đọc bằng giọng nói cho học sinh nghe nhanh trước khi chơi).
-   - "keyTakeaway": 1 câu ghi nhớ cốt lõi ngắn gọn (15 - 25 chữ) chốt lại bài học.`;
+   - "overview": 1 đến 2 câu vừa phải (khoảng 25 - 40 chữ) giới thiệu mục tiêu và yêu cầu cần đạt của bài học.
+   - "sections": Liệt kê đầy đủ tất cả các mục kiến thức trọng tâm của bài học. Mỗi mục gồm:
+     + "heading": Tên mục rõ ràng, chuẩn xác theo mạch kiến thức bài học (Ví dụ: "1. ...", "2. ...", "3. ...").
+     + "points": Đầy đủ các ý kiến thức cốt lõi của mục đó (không bỏ sót kiến thức nào). Mỗi ý viết ở mức độ TRUNG BÌNH (khoảng 18 - 32 chữ): diễn đạt trọn vẹn, rõ nghĩa, chuẩn kiến thức sư phạm nhưng cô đọng (không chép lại lời thoại nhân vật hay ví dụ dài dòng).
+   - "keyTakeaway": 1 đến 2 câu tổng kết đầy đủ nội dung ghi nhớ trọng tâm và yêu cầu cần đạt của bài học.`;
 
-        const summaryPromptText = `Hãy tóm tắt ngắn gọn, súc tích các nội dung trọng tâm bao quát đúng Yêu cầu cần đạt của bài học (tuyệt đối không viết dài dòng):
+        const summaryPromptText = `Hãy trích xuất và tóm tắt nội dung trọng tâm của bài học ở MỨC ĐỘ TRUNG BÌNH (không quá ngắn cũng không quá dài, nhưng phải đảm bảo đầy đủ 100% nội dung kiến thức, tuyệt đối không bỏ sót bất kỳ một kiến thức nào):
 - Tên bài học: "${effectiveTitle}"
 - Môn học: ${subject} (Khối ${detectedGrade})
 ${content ? `- Ghi chú bổ sung: ${content}` : ''}
@@ -1042,12 +1042,10 @@ ${
           );
           if (Array.isArray(parsedSummary.sections)) {
             parsedSummary.sections = parsedSummary.sections
-              .slice(0, 3)
               .map((sec: any) => ({
                 heading: repairTruncatedVietnameseTextServer(sec?.heading || ''),
                 points: Array.isArray(sec?.points)
                   ? sec.points
-                      .slice(0, 2)
                       .map((p: any) => repairTruncatedVietnameseTextServer(String(p || '')))
                       .filter(Boolean)
                   : [],
