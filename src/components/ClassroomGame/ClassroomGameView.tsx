@@ -24,12 +24,18 @@ import {
   CheckCircle2,
   BarChart3,
   X,
+  BookOpen,
+  RefreshCw,
 } from 'lucide-react';
 import {
   saveQuizForLessonAndClass,
   deleteSavedQuizForLesson,
   getActiveClassId,
+  extractGradeFromClass,
 } from '../../services/classroomStorageService';
+import { summarizeLessonWithGemini } from '../../services/geminiClientService';
+import { sound } from '../../services/soundService';
+import { LessonSummaryData } from '../../types';
 
 export const ClassroomGameView: React.FC = () => {
   const {
@@ -58,6 +64,7 @@ export const ClassroomGameView: React.FC = () => {
     setViewMode,
     selectStudentToAnswer,
     setCurrentRacerIndex,
+    setCurrentQuiz,
     setupRace,
     startRace,
     resetRace,
@@ -69,6 +76,11 @@ export const ClassroomGameView: React.FC = () => {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isStatsModalOpen, setIsStatsModalOpen] = useState(false);
   const [quizToast, setQuizToast] = useState<{ text: string; type: 'success' | 'info' } | null>(null);
+  const [isSummarizingIdle, setIsSummarizingIdle] = useState(false);
+  const [isSpeakingIdleSummary, setIsSpeakingIdleSummary] = useState(false);
+  const [localSummary, setLocalSummary] = useState<LessonSummaryData | null>(null);
+
+  const activeLessonSummary = currentQuiz?.lessonSummary || localSummary;
 
   const handleSaveCurrentQuiz = () => {
     if (!currentQuiz || !currentQuiz.questions || currentQuiz.questions.length === 0) {
@@ -83,7 +95,9 @@ export const ClassroomGameView: React.FC = () => {
       currentQuiz.subject,
       upperTitle,
       selectedWeek,
-      currentClass?.name
+      currentClass?.name,
+      undefined,
+      activeLessonSummary || undefined
     );
     setQuizToast({ text: res.message, type: 'success' });
     setTimeout(() => setQuizToast(null), 4500);
@@ -104,6 +118,79 @@ export const ClassroomGameView: React.FC = () => {
     setTimeout(() => setQuizToast(null), 4500);
   };
 
+  const handleExtractAndSpeakIdleSummary = async () => {
+    sound.unlockAudio();
+    const targetLesson = (currentQuiz?.lessonTitle || '').trim();
+    if (!targetLesson) {
+      openSetup();
+      return;
+    }
+
+    setIsSummarizingIdle(true);
+    try {
+      const gradeNum =
+        currentQuiz?.grade || extractGradeFromClass(currentClass?.name, currentClass?.id) || 4;
+      const res = await summarizeLessonWithGemini({
+        lessonTitle: targetLesson,
+        subject: currentQuiz?.subject || 'Kỹ năng số',
+        grade: gradeNum,
+        className: currentClass?.name || 'Lớp học',
+        content: `Tóm tắt toàn bộ nội dung trọng tâm bài học "${targetLesson.toUpperCase()}" môn ${currentQuiz?.subject || 'Kỹ năng số'} (Khối ${gradeNum}) không bỏ sót bất kỳ nội dung nào.`,
+      });
+
+      if (res.success && res.summary) {
+        setLocalSummary(res.summary);
+        if (currentQuiz) {
+          setCurrentQuiz({
+            ...currentQuiz,
+            lessonSummary: res.summary,
+          });
+        }
+        sound.speakLessonSummary(res.summary, {
+          onStart: () => setIsSpeakingIdleSummary(true),
+          onEnd: () => setIsSpeakingIdleSummary(false),
+        });
+      } else {
+        setQuizToast({
+          text: res.message || 'Không thể trích xuất tóm tắt bài học. Vui lòng kiểm tra API Key!',
+          type: 'info',
+        });
+        setTimeout(() => setQuizToast(null), 4500);
+      }
+    } catch (err: any) {
+      setQuizToast({
+        text: err?.message || 'Lỗi khi trích xuất tóm tắt bài học!',
+        type: 'info',
+      });
+      setTimeout(() => setQuizToast(null), 4500);
+    } finally {
+      setIsSummarizingIdle(false);
+    }
+  };
+
+  const handleToggleIdleSummaryAudio = () => {
+    sound.unlockAudio();
+    if (!activeLessonSummary) {
+      void handleExtractAndSpeakIdleSummary();
+      return;
+    }
+    if (isSpeakingIdleSummary) {
+      sound.stopSpeech();
+      setIsSpeakingIdleSummary(false);
+      return;
+    }
+    sound.speakLessonSummary(activeLessonSummary, {
+      onStart: () => setIsSpeakingIdleSummary(true),
+      onEnd: () => setIsSpeakingIdleSummary(false),
+    });
+  };
+
+  const handleStartRaceClean = () => {
+    sound.stopSpeech();
+    setIsSpeakingIdleSummary(false);
+    startRace();
+  };
+
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen().catch(() => {});
@@ -120,6 +207,8 @@ export const ClassroomGameView: React.FC = () => {
   const displayLessonTitle = (currentQuiz?.lessonTitle || 'ÔN TẬP BÀI HỌC').toUpperCase();
 
   const handleReturnToStartScreen = () => {
+    sound.stopSpeech();
+    setIsSpeakingIdleSummary(false);
     setIsStatsModalOpen(false);
     closeSetup();
     closeSettings();
@@ -286,14 +375,12 @@ export const ClassroomGameView: React.FC = () => {
         </div>
       </header>
 
-      {/* 2. BỐ CỤC GIAO DIỆN KHOA HỌC MỚI:
-          - Phía bên TRÁI 1/3 TỪ TRÊN XUỐNG: Câu hỏi và CÁC ĐÁP ÁN xếp dọc từ trên xuống với cỡ chữ lớn, rõ ràng, không bị che đáp án dài.
-          - Phía bên PHẢI 2/3 chia làm 2 tầng:
-            + Phía TRÊN: Khu vực Bà cụ chống gậy (không cầm gì ngoài cây gậy), các chú gà di chuyển chậm rãi, bà lão nhảy tới bắt có thể trúng hay trật chú gà, không gọi tên trước khi bấm bắt đầu bắt gà gọi tên.
-            + Phía DƯỚI: Khu vực các MÓC cuộc chơi (Rừng Cổ Thụ & Thú Hoang Leo Dây Thừng 10 Móc). */}
+      {/* 2. BỐ CỤC KHUNG LÀM VIỆC MỞ RỘNG CỘT CÂU HỎI & ĐÁP ÁN SANG BÊN PHẢI THÊM 4 CM:
+          - Phía bên TRÁI (lg:w-[calc(35%+4cm)] xl:w-[calc(34%+4cm)]): Mở rộng sang bên phải thêm 4 cm để hiển thị câu hỏi và 4 đáp án A, B, C, D rõ ràng, trọn vẹn từng ký tự.
+          - Phía bên PHẢI (flex-1 min-w-0): Thu hẹp lại tương ứng nhưng phần Gọi tên (Đua vịt 3D) và Kết quả các móc (Rừng Cổ Thụ 10 Móc có thanh cuộn ngang ở dưới cùng) vẫn hiển thị rõ ràng, không bị thu hẹp các móc! */}
       <div className="flex-1 w-full h-full flex flex-col lg:flex-row gap-2.5 p-2 overflow-y-auto lg:overflow-hidden relative min-h-0 bg-slate-950">
-        {/* CỘT BÊN TRÁI 1/3 TỪ TRÊN XUỐNG: CÂU HỎI & CÁC ĐÁP ÁN (A, B, C, D) */}
-        <div className="w-full lg:w-[35%] xl:w-[34%] lg:h-full shrink-0 flex flex-col min-h-[400px] lg:min-h-0 z-20">
+        {/* CỘT BÊN TRÁI (MỞ RỘNG SANG BÊN PHẢI THÊM 4 CM): CÂU HỎI & CÁC ĐÁP ÁN (A, B, C, D) */}
+        <div className="w-full lg:w-[calc(35%+4cm)] xl:w-[calc(34%+4cm)] lg:max-w-[56%] lg:h-full shrink-0 flex flex-col min-h-[400px] lg:min-h-0 z-20">
           {currentQuestion && gameState === 'question' ? (
             <QuestionHUD
               question={currentQuestion}
@@ -314,18 +401,18 @@ export const ClassroomGameView: React.FC = () => {
             <div className="w-full h-full bg-slate-900/95 border-2 border-amber-400/75 rounded-2xl p-4 flex flex-col items-center justify-center text-center gap-3 shadow-2xl">
               <Flag className="w-10 h-10 text-amber-400" />
               <div className="text-xs font-black text-amber-300 uppercase tracking-wider">
-                Cột Trái 1/3 Từ Trên Xuống • Câu Hỏi & Các Đáp Án (Tạo Bởi AI)
+                Khung Câu Hỏi & Các Đáp Án (Mở Rộng +4cm Rõ Ràng)
               </div>
               <div className="font-black text-base sm:text-lg text-white uppercase">
                 {currentQuiz ? displayLessonTitle : 'CHƯA CHỌN HOẶC TẠO BỘ CÂU HỎI'}
               </div>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
                 {currentQuiz
-                  ? 'Nội dung câu hỏi và 4 đáp án A, B, C, D sẽ hiển thị dọc từ trên xuống tại đây với cỡ chữ lớn và thời gian 1 phút (60 giây) mỗi câu.'
+                  ? 'Nội dung câu hỏi và 4 đáp án A, B, C, D sẽ hiển thị dọc từ trên xuống tại đây với cỡ chữ lớn, đầy đủ từng ký tự và thời gian 1 phút (60 giây) mỗi câu.'
                   : 'Ứng dụng không sử dụng bộ câu hỏi mẫu cố định. Vui lòng bấm "CÀI ĐẶT BÀI & TẠO CÂU HỎI BẰNG AI" để tải sách giáo khoa PDF hoặc nhập tên bài học.'}
               </p>
               <button
-                onClick={currentQuiz ? startRace : openSetup}
+                onClick={currentQuiz ? handleStartRaceClean : openSetup}
                 className="py-2.5 px-5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-xl cursor-pointer shadow-lg text-xs sm:text-sm"
               >
                 {currentQuiz ? 'BẮT ĐẦU CHƠI' : 'CÀI ĐẶT BÀI & TẠO CÂU HỎI BẰNG AI'}
@@ -334,8 +421,8 @@ export const ClassroomGameView: React.FC = () => {
           )}
         </div>
 
-        {/* CỘT BÊN PHẢI 2/3: PHÍA TRÊN LÀ ĐUA VỊT 3D GỌI TÊN HỌC SINH • PHÍA DƯỚI LÀ CÁC MÓC CUỘC CHƠI */}
-        <div className="w-full lg:w-[65%] xl:w-[66%] lg:h-full flex-1 flex flex-col gap-2.5 min-w-0 min-h-0 overflow-hidden">
+        {/* CỘT BÊN PHẢI (THU HẸP TƯƠNG ỨNG NHƯNG CÁC MÓC GIỮ NGUYÊN ĐỘ RỘNG RÕ RÀNG NHỜ THANH KÉO NGANG DƯỚI CÙNG) */}
+        <div className="w-full lg:flex-1 lg:h-full flex-1 flex flex-col gap-2.5 min-w-0 min-h-0 overflow-hidden">
           {/* PHÍA TRÊN: ĐUA VỊT 3D GỌI TÊN HỌC SINH */}
           <div className="w-full h-[250px] sm:h-[270px] lg:h-[45%] shrink-0 overflow-hidden">
             <ChickPickerArena
@@ -352,7 +439,7 @@ export const ClassroomGameView: React.FC = () => {
             />
           </div>
 
-          {/* PHÍA DƯỚI: KHU VỰC CÁC MÓC CUỘC CHƠI (RỪNG CỔ THỤ 10 MÓC DÂY THỪNG & THÚ HOANG) */}
+          {/* PHÍA DƯỚI: KHU VỰC CÁC MÓC CUỘC CHƠI (RỪNG CỔ THỤ 10 MÓC DÂY THỪNG & THÚ HOANG - CÓ THANH KÉO QUA KÉO LẠI DƯỚI CÙNG) */}
           <div className="w-full flex-1 min-h-[240px] lg:min-h-0 overflow-hidden rounded-2xl border-2 border-emerald-500/50 shadow-xl">
             <AncientForestRopeClimb
               racers={racers}
@@ -362,30 +449,135 @@ export const ClassroomGameView: React.FC = () => {
           </div>
         </div>
 
-        {/* Idle Welcome Overlay before game starts */}
+        {/* Idle Welcome Overlay before game starts (Có chức năng Tóm tắt nội dung bài học đặt ngay phía trên Bắt đầu trò chơi) */}
         {gameState === 'idle' && (
-          <div className="absolute inset-0 z-30 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3">
-            <div className="bg-slate-900/95 border-2 border-amber-400 rounded-3xl p-5 sm:p-7 max-w-lg text-center text-white shadow-2xl animate-in zoom-in-95 duration-200">
-              <div className="text-3xl mb-1">🦆🌊🏁 🌳🦁🧗</div>
-              <div className="text-xs font-black text-amber-400 uppercase tracking-wider mb-1">
-                {displayLessonTitle}
+          <div className="absolute inset-0 z-30 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 overflow-y-auto">
+            <div className="bg-slate-900/95 border-2 border-amber-400 rounded-3xl p-4 sm:p-6 max-w-2xl w-full text-center text-white shadow-2xl animate-in zoom-in-95 duration-200 max-h-[92dvh] overflow-y-auto space-y-3">
+              <div>
+                <div className="text-2xl sm:text-3xl mb-1">🦆🌊🏁 🌳🦁🧗</div>
+                <div className="text-xs font-black text-amber-400 uppercase tracking-wider mb-0.5">
+                  {displayLessonTitle}
+                </div>
+                <h3 className="text-base sm:text-xl font-black text-white">
+                  ĐUA VỊT 3D GỌI TÊN & RỪNG CỔ THỤ 10 MÓC!
+                </h3>
               </div>
-              <h3 className="text-lg sm:text-xl font-black mb-1.5 text-white">
-                ĐUA VỊT 3D GỌI TÊN & RỪNG CỔ THỤ 10 MÓC!
-              </h3>
-              <p className="text-slate-300 text-xs mb-4 leading-relaxed text-left">
-                • <strong>Bên trái 1/3 từ trên xuống:</strong> Khi hiện câu hỏi, ứng dụng tạm dừng để giáo viên gọi tên học sinh. Sau khi gọi xong học sinh, bấm nút <strong>"BẮT ĐẦU"</strong> để máy đọc câu hỏi (chuẩn tiếng Việt & tiếng Anh) và bắt đầu tính thời gian (60 giây).
-                <br />• <strong>Bên phải phía trên:</strong> Trò chơi <strong>Đua Vịt 3D Gọi Tên Học Sinh</strong> trên mặt hồ 3D nhiều màu sắc. Chú vịt 3D nào bơi về đích trước sẽ được chọn và vang lên âm thanh <strong>"Mời bạn + Họ và tên học sinh"</strong>.
-                <br />• <strong>Bên phải phía dưới:</strong> Khu vực các MÓC cuộc chơi của{' '}
-                <strong className="text-amber-400">
-                  {gameMode === 'individual' ? `${racers.length} cá nhân` : `${racers.length} đội nhóm`}
-                </strong>
-                . Trả lời đúng leo lên +1 móc, trả lời sai tụt xuống -1 móc!
-              </p>
 
-              <div className="flex flex-col sm:flex-row gap-2">
+              {/* CHỨC NĂNG TÓM TẮT NỘI DUNG BÀI HỌC ĐẶT NGAY PHÍA TRÊN BẮT ĐẦU TRÒ CHƠI */}
+              <div className="bg-gradient-to-br from-emerald-950/90 via-teal-950/85 to-slate-900 border-2 border-emerald-400/80 rounded-2xl p-3 sm:p-3.5 text-left space-y-2 shadow-lg">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-xl bg-emerald-400 text-slate-950 flex items-center justify-center font-black text-sm shrink-0">
+                      📖
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-black text-emerald-300 uppercase">
+                        TÓM TẮT NỘI DUNG BÀI HỌC (TRÍCH XUẤT & ĐỌC ÂM THANH)
+                      </div>
+                      <div className="text-[10px] text-emerald-100/80">
+                        Đọc âm thanh: 1. Tên bài học → 2. Nội dung tóm tắt bài học → 3. Phần nội dung cần tóm tắt
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isSummarizingIdle}
+                      onClick={handleExtractAndSpeakIdleSummary}
+                      className="px-2.5 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50 shadow"
+                    >
+                      {isSummarizingIdle ? (
+                        <>
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          <span>Đang tóm tắt...</span>
+                        </>
+                      ) : (
+                        <>
+                          <BookOpen className="w-3.5 h-3.5" />
+                          <span>
+                            {activeLessonSummary ? 'Tóm tắt & Đọc lại' : 'Tóm tắt nội dung bài học'}
+                          </span>
+                        </>
+                      )}
+                    </button>
+
+                    {activeLessonSummary && (
+                      <button
+                        type="button"
+                        onClick={handleToggleIdleSummaryAudio}
+                        className={`px-2.5 py-1.5 rounded-xl font-black text-xs flex items-center gap-1 cursor-pointer border shadow ${
+                          isSpeakingIdleSummary
+                            ? 'bg-amber-400 text-slate-950 border-white animate-pulse'
+                            : 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-400'
+                        }`}
+                      >
+                        {isSpeakingIdleSummary ? (
+                          <>
+                            <VolumeX className="w-3.5 h-3.5" />
+                            <span>Dừng đọc</span>
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 className="w-3.5 h-3.5" />
+                            <span>Nghe đọc tóm tắt</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {activeLessonSummary ? (
+                  <div className="bg-slate-950/90 border border-emerald-500/40 rounded-xl p-2.5 space-y-2 max-h-48 overflow-y-auto text-xs">
+                    <div className="border-b border-slate-800 pb-1.5">
+                      <span className="text-[10px] font-black text-amber-400 uppercase block">
+                        1. Tên bài học:
+                      </span>
+                      <span className="font-black text-white uppercase">
+                        {activeLessonSummary.lessonTitle}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] font-black text-emerald-400 uppercase block">
+                        2. Nội dung tóm tắt bài học:
+                      </span>
+                      {activeLessonSummary.overview && (
+                        <p className="text-slate-200 font-semibold leading-relaxed">
+                          {activeLessonSummary.overview}
+                        </p>
+                      )}
+                      {Array.isArray(activeLessonSummary.sections) &&
+                        activeLessonSummary.sections.map((sec, sIdx) => (
+                          <div
+                            key={sIdx}
+                            className="bg-slate-900/90 border border-slate-800 rounded-lg p-2 space-y-1"
+                          >
+                            <div className="font-black text-amber-300">{sec.heading}</div>
+                            <ul className="list-disc pl-4 space-y-0.5 text-slate-200">
+                              {sec.points.map((pt, pIdx) => (
+                                <li key={pIdx}>{pt}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))}
+                      {activeLessonSummary.keyTakeaway && (
+                        <div className="bg-amber-950/60 border border-amber-400/50 rounded-lg p-2 text-amber-200 font-bold">
+                          🌟 Ghi nhớ trọng tâm: {activeLessonSummary.keyTakeaway}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-300 bg-slate-950/60 border border-slate-800 rounded-xl p-2">
+                    Bấm <strong>"Tóm tắt nội dung bài học"</strong> (hoặc trong bảng Cài Đặt Bài & Đội) để AI trích xuất đầy đủ toàn bộ nội dung trọng tâm của bài học và phát âm thanh cho học sinh nghe trước khi bắt đầu trò chơi.
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2 pt-1">
                 <button
-                  onClick={startRace}
+                  onClick={handleStartRaceClean}
                   className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-orange-500/30 cursor-pointer"
                 >
                   <Play className="w-4 h-4 fill-slate-950" />

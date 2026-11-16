@@ -54,6 +54,20 @@ export interface Question {
   points?: number;
 }
 
+export interface LessonSummarySection {
+  heading: string;
+  points: string[];
+}
+
+export interface LessonSummaryData {
+  lessonTitle: string;
+  subject: string;
+  grade?: number;
+  overview: string;
+  sections: LessonSummarySection[];
+  keyTakeaway: string;
+}
+
 export interface QuizSet {
   id: string;
   weekNumber: number; // 1 to 35
@@ -62,6 +76,7 @@ export interface QuizSet {
   grade?: number;
   className?: string;
   description?: string;
+  lessonSummary?: LessonSummaryData;
   questions: Question[];
   createdAt: string;
 }
@@ -167,6 +182,7 @@ export interface RaceSetupConfig {
   }[];
   pdfFileName?: string;
   pdfBase64?: string | null;
+  lessonSummary?: LessonSummaryData;
 }
 
 export interface LeaderboardEntry {

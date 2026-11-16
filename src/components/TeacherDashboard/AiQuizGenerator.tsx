@@ -435,11 +435,11 @@ export const AiQuizGenerator: React.FC = () => {
                               questionText={q.question}
                             />
                           )}
-                          <div className="flex items-center gap-2">
-                            <span className="w-5 h-5 rounded-md bg-white/10 flex items-center justify-center font-bold text-[10px]">
+                          <div className="flex items-start gap-2">
+                            <span className="w-5 h-5 rounded-md bg-white/10 flex items-center justify-center font-bold text-[10px] shrink-0 mt-0.5">
                               {String.fromCharCode(65 + oIdx)}
                             </span>
-                            <span className="truncate">{stripOptionPrefix(opt)}</span>
+                            <span className="break-words leading-snug">{stripOptionPrefix(opt)}</span>
                           </div>
                         </div>
                       ))}

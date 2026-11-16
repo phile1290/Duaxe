@@ -144,11 +144,11 @@ export const AncientForestRopeClimb: React.FC<AncientForestRopeClimbProps> = ({
           <path d="M0,650 Q300,635 600,650 Q900,665 1200,645 L1200,700 L0,700 Z" fill="#14532d" />
         </svg>
 
-        {/* 3. Ropes & Wild Animals Columns */}
+        {/* 3. Ropes & Wild Animals Columns (Giữ nguyên độ rộng rõ ràng của từng cột móc dây thừng nhờ thanh kéo ngang ở dưới cùng) */}
         <div
-          className="relative z-10 h-full flex items-stretch justify-around px-3 sm:px-6 pt-3 pb-2 gap-2 sm:gap-4"
+          className="relative z-10 h-full flex items-stretch justify-around px-3 sm:px-5 pt-3 pb-2 gap-3 sm:gap-4"
           style={{
-            minWidth: racers.length > 6 ? `${racers.length * 135}px` : '100%',
+            minWidth: `${Math.max(racers.length * 162 + 120, 720)}px`,
           }}
         >
           {/* Left Hook Scale Guide (Móc 10 -> Móc 1) */}
@@ -178,7 +178,7 @@ export const AncientForestRopeClimb: React.FC<AncientForestRopeClimbProps> = ({
             return (
               <div
                 key={racer.id}
-                className={`flex-1 min-w-[105px] sm:min-w-[130px] max-w-[210px] h-full flex flex-col items-center relative rounded-2xl transition-all ${
+                className={`flex-1 shrink-0 min-w-[148px] sm:min-w-[162px] max-w-[220px] h-full flex flex-col items-center relative rounded-2xl transition-all ${
                   isCurrentTurn
                     ? 'bg-amber-400/10 ring-2 ring-amber-400/80 shadow-lg shadow-amber-500/10'
                     : 'bg-slate-950/25 hover:bg-slate-950/40'

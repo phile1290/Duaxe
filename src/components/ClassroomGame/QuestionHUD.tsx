@@ -79,7 +79,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
     sound.setSpeechRate(newRate);
     setSpeechRate(newRate);
     if (isQuestionStarted) {
-      sound.speakQuestionAndOptions(questionNumber, question.question, cleanOptions, {
+      sound.speakQuestionAndOptions(questionNumber, displayQuestionText, cleanOptions, {
         onStart: () => setIsSpeakingText(true),
         onEnd: () => setIsSpeakingText(false),
       });
@@ -145,7 +145,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
     startTimeRef.current = Date.now();
     setIsQuestionStarted(true);
     // Gọi đọc âm thanh trực tiếp trong sự kiện người dùng bấm nút để tương thích tuyệt đối với iOS Safari & Android
-    sound.speakQuestionAndOptions(questionNumber, question.question, cleanOptions, {
+    sound.speakQuestionAndOptions(questionNumber, displayQuestionText, cleanOptions, {
       onStart: () => setIsSpeakingText(true),
       onEnd: () => setIsSpeakingText(false),
     });
@@ -177,7 +177,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
       setIsSpeakingText(false);
       return;
     }
-    sound.speakQuestionAndOptions(questionNumber, question.question, cleanOptions, {
+    sound.speakQuestionAndOptions(questionNumber, displayQuestionText, cleanOptions, {
       onStart: () => setIsSpeakingText(true),
       onEnd: () => setIsSpeakingText(false),
     });

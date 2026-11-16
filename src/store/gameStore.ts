@@ -473,6 +473,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       grade: config.grade,
       description: `BÀI HỌC: ${upperLessonTitle}`,
       questions: cleanedQuestions,
+      lessonSummary: config.lessonSummary || get().currentQuiz?.lessonSummary,
       createdAt: new Date().toISOString(),
     };
 

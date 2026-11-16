@@ -1,6 +1,7 @@
-import { GameMode, Question, QuizSet, SubjectType, WeeklyScoreRecord } from '../types';
+import { GameMode, LessonSummaryData, Question, QuizSet, SubjectType, WeeklyScoreRecord } from '../types';
 import {
   normalizeQuestionVisuals,
+  repairTruncatedVietnameseText,
   sanitizePedagogicalQuestionStem,
   stripDecorativeEmojis,
 } from './geminiClientService';
@@ -9,16 +10,18 @@ export function stripStoredOptionPrefix(rawOption: string): string {
   let text = String(rawOption || '').normalize('NFC').trim();
   for (let i = 0; i < 3; i++) {
     const next = text
-      .replace(/^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+[A-Da-d]\s*[.:)\-–—]?\s*/i, '')
+      .replace(/^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+[A-Da-d]\s*(?:[.:)\/]|[-–—])\s*/i, '')
+      .replace(/^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+[({\[][A-Da-d][)\]}]\s*[.:;\-–—]?\s*/i, '')
       .replace(/^\([A-Da-d]\)\s*[.:;\-–—]?\s*/, '')
       .replace(/^\[[A-Da-d]\]\s*[.:;\-–—]?\s*/, '')
-      .replace(/^[A-Da-d]\s*[.:)]\s*/, '')
+      .replace(/^[A-Da-d]\s*[.:)\/]\s*/, '')
       .replace(/^[A-Da-d]\s+[-–—]\s+/, '')
       .trim();
     if (next === text) break;
     text = next;
   }
-  return text || String(rawOption || '').normalize('NFC').trim();
+  const cleaned = text || String(rawOption || '').normalize('NFC').trim();
+  return repairTruncatedVietnameseText(cleaned);
 }
 
 export function sanitizeStoredQuestions(questions?: Question[]): Question[] {
@@ -31,7 +34,7 @@ export function sanitizeStoredQuestions(questions?: Question[]): Question[] {
       typeof q?.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
         ? q.correctIndex
         : 0;
-    const cleanExp = String(q?.explanation || '').normalize('NFC').trim();
+    const cleanExp = repairTruncatedVietnameseText(String(q?.explanation || '').normalize('NFC').trim());
     const cleanQ = sanitizePedagogicalQuestionStem(
       String(q?.question || ''),
       cleanOpts,
@@ -81,6 +84,7 @@ export interface SavedLessonQuiz {
   gradeGroupName?: string;
   sourceClassName?: string;
   questions: Question[];
+  lessonSummary?: LessonSummaryData;
   savedAt: string;
 }
 
@@ -132,6 +136,7 @@ export interface LastSessionSnapshot {
   studentsText?: string;
   teamsConfig?: SavedTeamConfig[];
   questions?: Question[];
+  lessonSummary?: LessonSummaryData;
   currentQuiz?: QuizSet;
   updatedAt: string;
 }
@@ -1308,7 +1313,8 @@ export function saveQuizForLessonAndClass(
   inputKey?: string,
   weekNumber?: number,
   className?: string,
-  explicitGradeGroupId?: string
+  explicitGradeGroupId?: string,
+  lessonSummary?: LessonSummaryData
 ): { success: boolean; message: string } {
   if (!lessonTitle.trim() || !questions || questions.length === 0) {
     return { success: false, message: 'Dữ liệu câu hỏi hoặc tên bài không hợp lệ để lưu' };
@@ -1349,6 +1355,7 @@ export function saveQuizForLessonAndClass(
       gradeGroupName: matchedGradeGroup?.gradeName,
       sourceClassName: resolvedClassName || undefined,
       questions: sanitizedQuestions,
+      lessonSummary: lessonSummary || undefined,
       savedAt: new Date().toISOString(),
     };
 

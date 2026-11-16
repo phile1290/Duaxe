@@ -1,3 +1,6 @@
+import { LessonSummaryData } from '../types';
+import { repairTruncatedVietnameseText } from './geminiClientService';
+
 export interface BilingualSpeechChunk {
   lang: 'vi' | 'en';
   text: string;
@@ -152,22 +155,24 @@ class SoundSynthesizer {
   }
 
   /**
-   * Loại bỏ tiền tố A., B., C., D. bị lặp ở đầu đáp án
+   * Loại bỏ tiền tố A., B., C., D. bị lặp ở đầu đáp án mà KHÔNG BAO GIỜ cắt mất ký tự đầu của từ
    */
   public stripOptionLabelPrefix(rawOption: string): string {
     let text = String(rawOption || '').normalize('NFC').trim();
     for (let i = 0; i < 3; i++) {
       const next = text
-        .replace(/^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+[A-Da-d]\s*[.:)\-–—]?\s*/i, '')
+        .replace(/^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+[A-Da-d]\s*(?:[.:)\/]|[-–—])\s*/i, '')
+        .replace(/^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+[({\[][A-Da-d][)\]}]\s*[.:;\-–—]?\s*/i, '')
         .replace(/^\([A-Da-d]\)\s*[.:;\-–—]?\s*/, '')
         .replace(/^\[[A-Da-d]\]\s*[.:;\-–—]?\s*/, '')
-        .replace(/^[A-Da-d]\s*[.:)]\s*/, '')
+        .replace(/^[A-Da-d]\s*[.:)\/]\s*/, '')
         .replace(/^[A-Da-d]\s+[-–—]\s+/, '')
         .trim();
       if (next === text) break;
       text = next;
     }
-    return text || String(rawOption || '').normalize('NFC').trim();
+    const cleaned = text || String(rawOption || '').normalize('NFC').trim();
+    return repairTruncatedVietnameseText(cleaned);
   }
 
   /**
@@ -398,13 +403,14 @@ class SoundSynthesizer {
   }
 
   /**
-   * Tiền xử lý chuẩn hóa Unicode NFC, dấu nhấn mạnh (*từ*), dấu gạch chéo (lên/xuống -> lên hoặc xuống),
+   * Tiền xử lý chuẩn hóa Unicode NFC, khôi phục từ tiếng Việt bị khuyết ký tự đầu,
+   * xử lý dấu nhấn mạnh (*từ*), dấu gạch chéo (lên/xuống -> lên hoặc xuống),
    * các ký hiệu toán học, phím tắt và từ viết tắt tiếng Việt trước khi tách câu song ngữ
    */
   private preprocessTextBeforeTokenization(rawText: string): string {
     if (!rawText) return '';
-    return String(rawText)
-      .normalize('NFC')
+    const repaired = repairTruncatedVietnameseText(String(rawText).normalize('NFC'));
+    return repaired
       .replace(/(\p{Emoji_Presentation}|\p{Extended_Pictographic})/gu, ' ')
       // Loại bỏ ký hiệu markdown nhấn mạnh như *không*, **quan trọng**, _từ_ để máy không đọc thành chữ "nhân" hay "sao"
       .replace(/\*+([^*]+)\*+/g, '$1')
@@ -1045,7 +1051,8 @@ class SoundSynthesizer {
             scheduleNext();
           };
 
-          source.start(0);
+          // Khởi chạy với độ trễ siêu nhỏ 20ms (0.02s) trên đồng hồ phần cứng để không bao giờ bị nuốt phụ âm đầu (như chữ "m" trong "màn hình")
+          source.start(ctx.currentTime + 0.02);
           return;
         } catch {
           this.activeSpeechSource = null;
@@ -1086,7 +1093,7 @@ class SoundSynthesizer {
       rateOverride?: number;
     }
   ): void {
-    const normalizedText = String(text || '').normalize('NFC');
+    const normalizedText = repairTruncatedVietnameseText(String(text || '').normalize('NFC'));
     const rawParts = normalizedText
       .split(/(?<=[.!?;\n])\s+/)
       .map((s) => s.trim())
@@ -1135,10 +1142,12 @@ class SoundSynthesizer {
     this.playSpeechAttentionBell();
 
     const prefix = questionNumber ? `Câu hỏi số ${questionNumber}.` : 'Câu hỏi.';
-    const cleanQ = String(questionText || '')
-      .normalize('NFC')
-      .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)-]?\s*/i, '')
-      .trim();
+    const cleanQ = repairTruncatedVietnameseText(
+      String(questionText || '')
+        .normalize('NFC')
+        .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)-]?\s*/i, '')
+        .trim()
+    );
     const labels = ['A', 'B', 'C', 'D'];
     const optionSegments = (optionsList || [])
       .slice(0, 4)
@@ -1152,6 +1161,73 @@ class SoundSynthesizer {
     this.speakSegmentsSequentially(segments, {
       interrupt: true,
       pauseMsBetweenSegments: 340,
+      onStart: callbacks?.onStart,
+      onEnd: callbacks?.onEnd,
+    });
+  }
+
+  /**
+   * Phát âm thanh TÓM TẮT NỘI DUNG BÀI HỌC theo đúng trình tự 3 phần chuẩn xác:
+   * 1. Đầu tiên là âm thanh TÊN BÀI HỌC ("Tên bài học: ...")
+   * 2. Tiếp theo là cụm tiêu đề "Nội dung tóm tắt bài học"
+   * 3. Tiếp theo là PHẦN NỘI DUNG CẦN TÓM TẮT (tổng quan, đầy đủ từng mục trọng tâm không bỏ sót ý nào, và ghi nhớ trọng tâm)
+   */
+  public speakLessonSummary(
+    summary: LessonSummaryData,
+    callbacks?: {
+      onStart?: () => void;
+      onEnd?: () => void;
+    }
+  ): void {
+    if (!summary) {
+      callbacks?.onEnd?.();
+      return;
+    }
+
+    this.playSpeechAttentionBell();
+
+    const cleanTitle = repairTruncatedVietnameseText(
+      String(summary.lessonTitle || 'Bài học').normalize('NFC').trim()
+    );
+
+    const segments: string[] = [];
+
+    // 1. Đầu tiên: Âm thanh tên bài học
+    segments.push(`Tên bài học: ${cleanTitle}.`);
+
+    // 2. Tiếp theo: Cụm giới thiệu "Nội dung tóm tắt bài học"
+    segments.push('Nội dung tóm tắt bài học.');
+
+    // 3. Tiếp theo: Phần nội dung cần tóm tắt (không bỏ sót bất kỳ nội dung nào)
+    if (summary.overview && summary.overview.trim()) {
+      segments.push(repairTruncatedVietnameseText(summary.overview.trim()));
+    }
+
+    if (Array.isArray(summary.sections)) {
+      summary.sections.forEach((sec) => {
+        const heading = repairTruncatedVietnameseText(String(sec.heading || '').trim());
+        if (heading) {
+          segments.push(`${heading}.`);
+        }
+        if (Array.isArray(sec.points)) {
+          sec.points.forEach((pt) => {
+            const cleanPt = repairTruncatedVietnameseText(String(pt || '').trim());
+            if (cleanPt) {
+              segments.push(cleanPt.endsWith('.') ? cleanPt : `${cleanPt}.`);
+            }
+          });
+        }
+      });
+    }
+
+    if (summary.keyTakeaway && summary.keyTakeaway.trim()) {
+      const cleanTakeaway = repairTruncatedVietnameseText(summary.keyTakeaway.trim());
+      segments.push(`Ghi nhớ trọng tâm: ${cleanTakeaway}`);
+    }
+
+    this.speakSegmentsSequentially(segments, {
+      interrupt: true,
+      pauseMsBetweenSegments: 350,
       onStart: callbacks?.onStart,
       onEnd: callbacks?.onEnd,
     });

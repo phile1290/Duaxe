@@ -1,4 +1,4 @@
-import { Question } from '../types';
+import { Question, LessonSummaryData } from '../types';
 import {
   resolveVisualDisplayMode,
   getUniformOptionVisuals,
@@ -187,23 +187,69 @@ export async function testGeminiApiKey(
 }
 
 /**
+ * Khôi phục tự động các cụm từ tiếng Việt bị mất ký tự đầu do cắt nhầm tiền tố hoặc lỗi OCR
+ * (Ví dụ: "àn hình" -> "màn hình", "Àn hình" -> "Màn hình", "àn phím" -> "bàn phím", "ềm" -> "phần mềm")
+ */
+export function repairTruncatedVietnameseText(rawText: string): string {
+  if (!rawText) return '';
+  let text = String(rawText).normalize('NFC').trim();
+  if (!text) return '';
+
+  text = text
+    .replace(/(^|[\s,.:;("“'\[])Àn\s+hình\b/g, '$1Màn hình')
+    .replace(/(^|[\s,.:;("“'\[])àn\s+hình\b/g, '$1màn hình')
+    .replace(/(^|[\s,.:;("“'\[])Àn\s+phím\b/g, '$1Bàn phím')
+    .replace(/(^|[\s,.:;("“'\[])àn\s+phím\b/g, '$1bàn phím')
+    .replace(/(^|[\s,.:;("“'\[])Áy\s+tính\b/g, '$1Máy tính')
+    .replace(/(^|[\s,.:;("“'\[])áy\s+tính\b/g, '$1máy tính')
+    .replace(/(^|[\s,.:;("“'\[])Áy\s+in\b/g, '$1Máy in')
+    .replace(/(^|[\s,.:;("“'\[])áy\s+in\b/g, '$1máy in')
+    .replace(/(^|[\s,.:;("“'\[])Huột\s+máy\s+tính\b/g, '$1Chuột máy tính')
+    .replace(/(^|[\s,.:;("“'\[])huột\s+máy\s+tính\b/g, '$1chuột máy tính')
+    .replace(/(^|[\s,.:;("“'\[])Ấn\s+phím\b/g, '$1Nhấn phím')
+    .replace(/(^|[\s,.:;("“'\[])Ản\s+đồ\b/g, '$1Bản đồ')
+    .replace(/(^|[\s,.:;("“'\[])ản\s+đồ\b/g, '$1bản đồ')
+    .replace(/(^|[\s,.:;("“'\[])Iểu\s+đồ\b/g, '$1Biểu đồ')
+    .replace(/(^|[\s,.:;("“'\[])iểu\s+đồ\b/g, '$1biểu đồ')
+    .replace(/(^|[\s,.:;("“'\[])Iểu\s+tượng\b/g, '$1Biểu tượng')
+    .replace(/(^|[\s,.:;("“'\[])iểu\s+tượng\b/g, '$1biểu tượng')
+    .replace(/(^|[\s,.:;("“'\[])Ịa\s+điểm\b/g, '$1Địa điểm')
+    .replace(/(^|[\s,.:;("“'\[])ịa\s+điểm\b/g, '$1địa điểm')
+    .replace(/(^|[\s,.:;("“'\[])Ịa\s+chỉ\b/g, '$1Địa chỉ')
+    .replace(/(^|[\s,.:;("“'\[])ịa\s+chỉ\b/g, '$1địa chỉ')
+    .replace(/(^|[\s,.:;("“'\[])Ữ\s+liệu\b/g, '$1Dữ liệu')
+    .replace(/(^|[\s,.:;("“'\[])ữ\s+liệu\b/g, '$1dữ liệu')
+    .replace(/(^|[\s,.:;("“'\[])Ấu\s+chân\s+số\b/g, '$1Dấu chân số')
+    .replace(/(^|[\s,.:;("“'\[])ấu\s+chân\s+số\b/g, '$1dấu chân số')
+    .replace(/^Ềm\s+/g, 'Phần mềm ')
+    .replace(/^ềm\s+/g, 'phần mềm ')
+    .replace(/^Ức\s+năng\b/g, 'Chức năng')
+    .replace(/^ức\s+năng\b/g, 'chức năng');
+
+  return text.trim();
+}
+
+/**
  * Loại bỏ triệt để tiền tố nhãn đáp án bị lặp lại (VD: "A. Bàn phím" -> "Bàn phím", "B: Màn hình" -> "Màn hình", "(C) Chuột" -> "Chuột", "Đáp án D. Loa" -> "Loa")
- * Đảm bảo trên nút đáp án đã có huy hiệu A, B, C, D thì bên trong văn bản TUYỆT ĐỐI KHÔNG còn chữ A., B., C., D. lặp lại nữa!
+ * Đảm bảo trên nút đáp án đã có huy hiệu A, B, C, D thì bên trong văn bản TUYỆT ĐỐI KHÔNG còn chữ A., B., C., D. lặp lại nữa
+ * và TUYỆT ĐỐI KHÔNG bao giờ cắt mất ký tự đầu của từ (bắt buộc phải có dấu chấm/hai chấm/ngoặc sau chữ A-D)!
  */
 export function stripOptionPrefix(rawOption: string): string {
   let text = String(rawOption || '').normalize('NFC').trim();
   for (let i = 0; i < 3; i++) {
     const next = text
-      .replace(/^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+[A-Da-d]\s*[.:)\-–—]?\s*/i, '')
+      .replace(/^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+[A-Da-d]\s*(?:[.:)\/]|[-–—])\s*/i, '')
+      .replace(/^(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+[({\[][A-Da-d][)\]}]\s*[.:;\-–—]?\s*/i, '')
       .replace(/^\([A-Da-d]\)\s*[.:;\-–—]?\s*/, '')
       .replace(/^\[[A-Da-d]\]\s*[.:;\-–—]?\s*/, '')
-      .replace(/^[A-Da-d]\s*[.:)]\s*/, '')
+      .replace(/^[A-Da-d]\s*[.:)\/]\s*/, '')
       .replace(/^[A-Da-d]\s+[-–—]\s+/, '')
       .trim();
     if (next === text) break;
     text = next;
   }
-  return text || String(rawOption || '').normalize('NFC').trim();
+  const cleaned = text || String(rawOption || '').normalize('NFC').trim();
+  return repairTruncatedVietnameseText(cleaned);
 }
 
 /**
@@ -231,6 +277,7 @@ export function stripDecorativeEmojis(text: string): string {
  * Loại bỏ các cụm từ đánh đố dựa trên vị trí trình bày/bố cục hình thức của sách giáo khoa
  * (ví dụ: hỏi gạch đầu hàng thứ mấy, mục số mấy, dòng thứ mấy, đoạn thứ mấy...)
  * và chuyển hóa thành câu hỏi kiến thức trực diện, độc lập, dễ hiểu.
+ * ĐẢM BẢO TUYỆT ĐỐI KHÔNG BAO GIỜ CẮT MẤT KÝ TỰ ĐẦU CỦA TỪ (ví dụ: "màn hình" không bao giờ bị thành "àn hình").
  */
 export function sanitizePedagogicalQuestionStem(
   rawQuestion: string,
@@ -245,14 +292,14 @@ export function sanitizePedagogicalQuestionStem(
     .trim();
   if (!q) return '';
 
-  // 1. Loại bỏ các cụm tham chiếu vị trí/bố cục hình thức ở đầu câu hỏi
+  // 1. Chỉ loại bỏ các cụm tham chiếu vị trí/bố cục hình thức rõ ràng có dấu phẩy/hai chấm ngăn cách ở đầu câu
   q = q
     .replace(
-      /^(?:theo|dựa\s+vào|căn\s+cứ\s+vào|ở|trong|tại)\s+(?:gạch\s+đầu\s+(?:hàng|dòng)|dấu\s+gạch\s+ngang|chấm\s+tròn|ý|dòng|đoạn|khổ|mục|nội\s+dung|phần|bảng|hộp\s+thông\s+tin)\s*(?:số|thứ)?\s*(?:\d+|[ivx]+|một|hai|ba|bốn|năm|sáu|nhất|nhì|tư|đầu\s+tiên|cuối\s+cùng)(?:\s+(?:của|trong|thuộc)\s+(?:nội\s+dung|mục|phần|bài\s+học|hoạt\s+động|trang)\s*(?:số|thứ)?\s*(?:\d+|[a-z]|[ivx]+|một|hai|ba|bốn|năm)?)?\s*[,.:;-]?\s*/i,
+      /^(?:theo|dựa\s+vào|căn\s+cứ\s+vào|ở|trong|tại)\s+(?:gạch\s+đầu\s+(?:hàng|dòng)|dấu\s+gạch\s+ngang|chấm\s+tròn|ý\s+thứ|dòng\s+thứ|đoạn\s+thứ|khổ\s+thứ|mục\s+số|nội\s+dung\s+số|phần\s+số|bảng\s+số|hộp\s+thông\s+tin\s+số)\s*(?:\d+\b|một\b|hai\b|ba\b|bốn\b|năm\b|sáu\b|nhất\b|nhì\b|tư\b|đầu\s+tiên\b|cuối\s+cùng\b)(?:\s+(?:của|trong|thuộc)\s+(?:nội\s+dung|mục|phần|bài\s+học|hoạt\s+động|trang)\s*(?:số|thứ)?\s*(?:\d+\b|một\b|hai\b|ba\b|bốn\b|năm\b)?)?\s*[,.:;-]+\s*/i,
       ''
     )
     .replace(
-      /^(?:theo|trong|ở)\s+(?:nội\s+dung|mục|phần|hoạt\s+động)\s*(?:số|thứ)?\s*(?:\d+|[a-z]|[ivx]+|một|hai|ba|bốn|năm)(?:\s*,\s*(?:gạch\s+đầu\s+(?:hàng|dòng)|ý|dòng|đoạn)\s*(?:số|thứ)?\s*(?:\d+|một|hai|ba|bốn|năm|nhất|nhì|tư))?\s*[,.:;-]?\s*/i,
+      /^(?:theo|trong|ở)\s+(?:nội\s+dung|mục|phần|hoạt\s+động)\s+(?:số|thứ)\s+(?:\d+\b|một\b|hai\b|ba\b|bốn\b|năm\b)(?:\s*,\s*(?:gạch\s+đầu\s+(?:hàng|dòng)|ý|dòng|đoạn)\s+(?:số|thứ)\s+(?:\d+\b|một\b|hai\b|ba\b|bốn\b|năm\b|nhất\b|nhì\b|tư\b))?\s*[,.:;-]+\s*/i,
       ''
     )
     .trim();
@@ -276,6 +323,8 @@ export function sanitizePedagogicalQuestionStem(
       q = 'Phương án nào dưới đây thể hiện đúng nhất nội dung kiến thức trọng tâm trong bài học?';
     }
   }
+
+  q = repairTruncatedVietnameseText(q);
 
   if (q.length > 0) {
     q = q.charAt(0).toUpperCase() + q.slice(1);
@@ -603,3 +652,161 @@ export async function extractQuizWithGemini(params: {
     };
   }
 }
+
+/**
+ * Chức năng TÓM TẮT NỘI DUNG BÀI HỌC bằng trí tuệ nhân tạo Gemini (gemini-3-flash-preview):
+ * Dựa vào toàn bộ thông tin người dùng cung cấp (Tên bài học + Nội dung sách giáo khoa PDF / văn bản),
+ * trích xuất dữ liệu toàn bộ nội dung bài học và tóm tắt các nội dung trọng tâm mà KHÔNG ĐƯỢC BỎ SÓT BẤT KỲ NỘI DUNG NÀO.
+ */
+export async function summarizeLessonWithGemini(params: {
+  lessonTitle: string;
+  subject?: string;
+  grade?: number;
+  className?: string;
+  content?: string;
+  pdfBase64?: string | null;
+  onStatusUpdate?: (statusText: string) => void;
+}): Promise<{
+  success: boolean;
+  summary?: LessonSummaryData;
+  isQuotaError?: boolean;
+  isAuthError?: boolean;
+  message?: string;
+}> {
+  const userKey = getStoredGeminiApiKey();
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (userKey) {
+    headers['x-gemini-api-key'] = userKey;
+  }
+
+  try {
+    let pdfPageImages: PdfPageImagePart[] = [];
+    let extractedPdfText = '';
+    let resolvedLessonTitleFromToc: string | undefined = undefined;
+    let inlineSmallPdfBase64: string | null = null;
+
+    if (params.pdfBase64) {
+      try {
+        const prepared = await preparePdfLessonForGemini({
+          pdfBase64: params.pdfBase64,
+          lessonTitle: params.lessonTitle,
+          subject: params.subject || 'Kỹ năng số',
+          grade: params.grade || 4,
+          apiKey: userKey || undefined,
+          onStatusUpdate: params.onStatusUpdate,
+        });
+        pdfPageImages = prepared.pageImages;
+        extractedPdfText = prepared.extractedText;
+        resolvedLessonTitleFromToc = prepared.resolvedLessonTitle;
+      } catch (pdfPrepErr: any) {
+        const prepAnalysis = analyzeGeminiError(pdfPrepErr);
+        if (prepAnalysis.isQuotaError || prepAnalysis.isAuthError) {
+          return {
+            success: false,
+            isQuotaError: prepAnalysis.isQuotaError,
+            isAuthError: prepAnalysis.isAuthError,
+            message: prepAnalysis.formattedMessage,
+          };
+        }
+        if (params.pdfBase64.length <= 3_200_000) {
+          inlineSmallPdfBase64 = params.pdfBase64;
+        } else {
+          return {
+            success: false,
+            message:
+              'Không thể đọc tệp PDF đã tải lên: ' +
+              (pdfPrepErr?.message || 'Vui lòng kiểm tra lại tệp PDF sách giáo khoa.'),
+          };
+        }
+      }
+    }
+
+    const effectiveLessonTitle =
+      resolvedLessonTitleFromToc || params.lessonTitle;
+
+    params.onStatusUpdate?.(
+      `AI Gemini (gemini-3-flash-preview) đang trích xuất dữ liệu toàn bộ bài học "${effectiveLessonTitle.toUpperCase()}" và tóm tắt đầy đủ các nội dung trọng tâm...`
+    );
+
+    const response = await fetch('/api/gemini/extract-quiz', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'summarize-lesson',
+        lessonTitle: effectiveLessonTitle,
+        originalUserLessonInput: params.lessonTitle,
+        resolvedLessonTitleFromToc,
+        subject: params.subject,
+        grade: params.grade,
+        className: params.className,
+        content: params.content,
+        extractedPdfText,
+        pdfPageImages,
+        pdfBase64: inlineSmallPdfBase64,
+        apiKey: userKey || undefined,
+      }),
+    });
+
+    const result = await response.json().catch(() => null);
+    if (!response.ok && !result) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    if (result?.success && result.data) {
+      const summaryData: LessonSummaryData = {
+        lessonTitle: repairTruncatedVietnameseText(
+          String(
+            resolvedLessonTitleFromToc ||
+              result.data.lessonTitle ||
+              effectiveLessonTitle ||
+              params.lessonTitle
+          ).trim()
+        ),
+        subject: params.subject || 'Kỹ năng số',
+        grade: params.grade || 4,
+        overview: repairTruncatedVietnameseText(String(result.data.overview || '').trim()),
+        sections: Array.isArray(result.data.sections)
+          ? result.data.sections.map((sec: any, idx: number) => ({
+              heading: repairTruncatedVietnameseText(
+                String(sec?.heading || `Nội dung ${idx + 1}`).trim()
+              ),
+              points: Array.isArray(sec?.points)
+                ? sec.points
+                    .map((pt: any) => repairTruncatedVietnameseText(String(pt || '').trim()))
+                    .filter(Boolean)
+                : [],
+            }))
+          : [],
+        keyTakeaway: repairTruncatedVietnameseText(String(result.data.keyTakeaway || '').trim()),
+      };
+
+      return {
+        success: true,
+        summary: summaryData,
+      };
+    }
+
+    const errAnalysis = analyzeGeminiError(
+      result?.message || result?.error || `HTTP ${response.status}`
+    );
+    return {
+      success: false,
+      isQuotaError: Boolean(result?.isQuotaError || errAnalysis.isQuotaError),
+      isAuthError: Boolean(result?.isAuthError || errAnalysis.isAuthError),
+      message: errAnalysis.formattedMessage,
+    };
+  } catch (err: any) {
+    console.error('Gemini lesson summary extraction failed:', err);
+    const analysis = analyzeGeminiError(err);
+    return {
+      success: false,
+      isQuotaError: analysis.isQuotaError,
+      isAuthError: analysis.isAuthError,
+      message: analysis.formattedMessage,
+    };
+  }
+}
+

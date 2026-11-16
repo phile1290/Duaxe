@@ -232,7 +232,6 @@ export async function preparePdfLessonForGemini(params: {
   const pdfBytes = base64ToUint8Array(pdfBase64);
   const loadingTask = pdfjsLib.getDocument({
     data: pdfBytes,
-    isEvalSupported: false,
   });
   const pdfDoc = await loadingTask.promise;
   const totalPages = pdfDoc.numPages;

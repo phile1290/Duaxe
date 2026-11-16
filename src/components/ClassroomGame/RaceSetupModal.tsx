@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { GameMode, Question, RaceSetupConfig } from '../../types';
+import { GameMode, LessonSummaryData, Question, RaceSetupConfig } from '../../types';
 import { useGameStore } from '../../store/gameStore';
 import { sound } from '../../services/soundService';
 import {
@@ -7,6 +7,7 @@ import {
   getStoredApiKey,
   normalizeQuestionVisuals,
   stripOptionPrefix,
+  summarizeLessonWithGemini,
 } from '../../services/geminiClientService';
 import {
   ALLOWED_SUBJECTS,
@@ -59,6 +60,7 @@ import {
   Check,
   Layers,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 
 interface RaceSetupModalProps {
@@ -140,6 +142,12 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
   // Preview before launching game
   const [previewQuestions, setPreviewQuestions] = useState<Question[] | null>(null);
   const [pendingConfig, setPendingConfig] = useState<RaceSetupConfig | null>(null);
+
+  // Tóm tắt nội dung bài học (Đặt ngay phía trên nút Bắt đầu trò chơi)
+  const [lessonSummary, setLessonSummary] = useState<LessonSummaryData | null>(null);
+  const [isSummarizingLesson, setIsSummarizingLesson] = useState<boolean>(false);
+  const [summaryStatusMessage, setSummaryStatusMessage] = useState<string | null>(null);
+  const [isSpeakingSummary, setIsSpeakingSummary] = useState<boolean>(false);
 
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -278,13 +286,14 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       );
       setDetectedSavedQuiz(found);
       if (found) {
-        // Nếu người dùng vừa tải file PDF lên thì ưu tiên trích xuất bộ câu hỏi mới từ file PDF vừa tải,
-        // trừ khi người dùng chưa tải file PDF nào thì mới tự động bật dùng lại bộ câu hỏi đã lưu.
         if (!pdfBase64) {
           setUseSavedQuiz(true);
         }
         if (!lessonTitle.trim() && found.lessonTitle) {
           setLessonTitle(found.lessonTitle);
+        }
+        if (found.lessonSummary && !pdfBase64) {
+          setLessonSummary(found.lessonSummary);
         }
       }
     } else {
@@ -293,6 +302,97 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
   }, [currentClassId, classNameInput, lessonTitle, weekNumber, subject, currentGradeGroupId, savedGradeGroups, pdfBase64]);
 
   if (!isOpen) return null;
+
+  // Chức năng TÓM TẮT NỘI DUNG BÀI HỌC & PHÁT ÂM THANH (Đặt ngay phía trên nút Bắt đầu trò chơi)
+  const handleSummarizeAndSpeakLesson = async () => {
+    sound.unlockAudio();
+    const rawLesson = (pendingConfig?.lessonTitle || lessonTitle || '').trim();
+    if (!rawLesson) {
+      showToast('Vui lòng nhập Tên bài học ở Ô 4 (ví dụ: Bài 1, Bài 2...) trước khi bấm Tóm tắt nội dung bài học!', 'error');
+      return;
+    }
+
+    const activeGrp = savedGradeGroups.find((g) => g.gradeId === currentGradeGroupId);
+    const cleanClassName = (pendingConfig?.className || classNameInput || 'Lớp học').trim();
+    const detectedGradeNum =
+      pendingConfig?.grade ||
+      extractGradeFromClass(activeGrp?.gradeName || cleanClassName) ||
+      4;
+
+    setIsSummarizingLesson(true);
+    setSummaryStatusMessage(
+      `AI Gemini (gemini-3-flash-preview) đang trích xuất toàn bộ nội dung bài "${rawLesson.toUpperCase()}" (Môn ${subject} - Khối ${detectedGradeNum})...`
+    );
+
+    try {
+      const res = await summarizeLessonWithGemini({
+        lessonTitle: rawLesson,
+        subject: pendingConfig?.subject || subject,
+        grade: detectedGradeNum,
+        className: cleanClassName,
+        content: `Trích xuất toàn bộ dữ liệu bài học "${rawLesson.toUpperCase()}" của môn ${pendingConfig?.subject || subject} (Khối ${detectedGradeNum}). Tài liệu tải lên: ${pdfFileName || 'Sách giáo khoa GDPT 2018'}. Tóm tắt đầy đủ các nội dung trọng tâm của bài học nhưng KHÔNG ĐƯỢC BỎ SÓT 1 NỘI DUNG NÀO.`,
+        pdfBase64,
+        onStatusUpdate: (msg) => setSummaryStatusMessage(msg),
+      });
+
+      if (res.success && res.summary) {
+        setLessonSummary(res.summary);
+        if (res.summary.lessonTitle) {
+          const upperResolved = res.summary.lessonTitle.trim().toUpperCase();
+          setLessonTitle(upperResolved);
+          if (pendingConfig) {
+            setPendingConfig({
+              ...pendingConfig,
+              lessonTitle: upperResolved,
+              lessonSummary: res.summary,
+            });
+          }
+        }
+        showToast(
+          `Đã trích xuất & tóm tắt đầy đủ nội dung bài "${res.summary.lessonTitle.toUpperCase()}"! Đang phát âm thanh bài học...`,
+          'success'
+        );
+        sound.speakLessonSummary(res.summary, {
+          onStart: () => setIsSpeakingSummary(true),
+          onEnd: () => setIsSpeakingSummary(false),
+        });
+      } else {
+        if (res.isQuotaError || res.isAuthError) {
+          setApiErrorBanner({
+            isQuotaError: Boolean(res.isQuotaError),
+            message: res.message || 'Vui lòng kiểm tra khóa API Gemini!',
+          });
+        }
+        showToast(
+          res.message ||
+            'Không thể tóm tắt bài học từ Gemini AI. Vui lòng kiểm tra kết nối hoặc bấm "Cài Đặt API Key"!',
+          'error'
+        );
+      }
+    } catch (err: any) {
+      showToast(
+        err?.message || 'Lỗi kết nối khi tóm tắt nội dung bài học với Gemini AI!',
+        'error'
+      );
+    } finally {
+      setIsSummarizingLesson(false);
+      setSummaryStatusMessage(null);
+    }
+  };
+
+  const handleToggleSpeakSummary = () => {
+    sound.unlockAudio();
+    if (!lessonSummary) return;
+    if (isSpeakingSummary) {
+      sound.stopSpeech();
+      setIsSpeakingSummary(false);
+      return;
+    }
+    sound.speakLessonSummary(lessonSummary, {
+      onStart: () => setIsSpeakingSummary(true),
+      onEnd: () => setIsSpeakingSummary(false),
+    });
+  };
 
   // Chọn Khối lớp từ menu xổ xuống
   const handleSelectGradeGroup = (selectedGradeId: string) => {
@@ -714,10 +814,13 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       teamsConfig: currentTeams,
       pdfFileName: pdfFileName || undefined,
       pdfBase64,
+      lessonSummary: lessonSummary || detectedSavedQuiz?.lessonSummary || undefined,
     };
 
     // Case 1: Use previously saved questions for this lesson (normalized to obey strict visual rules)!
     if (detectedSavedQuiz && useSavedQuiz && detectedSavedQuiz.questions.length > 0) {
+      sound.stopSpeech();
+      setIsSpeakingSummary(false);
       onStartGame(setupConfig, normalizeQuestionVisuals(detectedSavedQuiz.questions));
       return;
     }
@@ -754,6 +857,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
           ...setupConfig,
           grade: detectedGradeNum,
           lessonTitle: resolvedUpperTitle,
+          lessonSummary: lessonSummary || undefined,
         });
       } else {
         showToast(
@@ -804,6 +908,8 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
   // Teacher evaluates questions and clicks SAVE & START
   const handleSaveAndStartGame = () => {
     if (!previewQuestions || !pendingConfig) return;
+    sound.stopSpeech();
+    setIsSpeakingSummary(false);
 
     const effectiveClassId = currentClassId || `class-${Date.now()}`;
     const upperTitle = pendingConfig.lessonTitle.toUpperCase();
@@ -815,20 +921,34 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       lessonTitle,
       pendingConfig.weekNumber,
       pendingConfig.className,
-      currentGradeGroupId
+      currentGradeGroupId,
+      lessonSummary || pendingConfig.lessonSummary
     );
 
     showToast(res.message, 'success');
     setTimeout(() => {
-      onStartGame({ ...pendingConfig, lessonTitle: upperTitle }, previewQuestions);
+      onStartGame(
+        {
+          ...pendingConfig,
+          lessonTitle: upperTitle,
+          lessonSummary: lessonSummary || pendingConfig.lessonSummary,
+        },
+        previewQuestions
+      );
     }, 400);
   };
 
   // Teacher starts game without saving
   const handleStartWithoutSaving = () => {
     if (!previewQuestions || !pendingConfig) return;
+    sound.stopSpeech();
+    setIsSpeakingSummary(false);
     onStartGame(
-      { ...pendingConfig, lessonTitle: pendingConfig.lessonTitle.toUpperCase() },
+      {
+        ...pendingConfig,
+        lessonTitle: pendingConfig.lessonTitle.toUpperCase(),
+        lessonSummary: lessonSummary || pendingConfig.lessonSummary,
+      },
       previewQuestions
     );
   };
@@ -837,6 +957,137 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     currentClassId,
     classNameInput,
     currentGradeGroupId
+  );
+
+  // Render khối TÓM TẮT NỘI DUNG BÀI HỌC đặt ngay phía trên nút Bắt đầu trò chơi
+  const renderLessonSummaryBox = () => (
+    <div className="bg-gradient-to-br from-emerald-950/90 via-teal-950/85 to-slate-900 border-2 border-emerald-400/80 p-3 sm:p-4 rounded-2xl space-y-2.5 shadow-xl">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-8 h-8 rounded-xl bg-emerald-400 text-slate-950 flex items-center justify-center font-black text-base shrink-0 shadow">
+            📖
+          </div>
+          <div className="min-w-0">
+            <h4 className="text-xs sm:text-sm font-black text-emerald-300 uppercase tracking-wide">
+              TÓM TẮT NỘI DUNG BÀI HỌC (AI TRÍCH XUẤT & ĐỌC ÂM THANH)
+            </h4>
+            <p className="text-[10px] sm:text-[11px] text-emerald-100/85">
+              Trích xuất toàn bộ nội dung bài học từ tên bài & SGK PDF, tóm tắt trọng tâm không bỏ sót ý nào và phát âm thanh: Tên bài học → Nội dung tóm tắt bài học → Phần nội dung cần tóm tắt
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={isSummarizingLesson || isLoading}
+            onClick={handleSummarizeAndSpeakLesson}
+            className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-300 hover:from-emerald-300 hover:to-teal-200 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer disabled:opacity-50 transition-all"
+          >
+            {isSummarizingLesson ? (
+              <>
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                <span>Đang trích xuất & tóm tắt...</span>
+              </>
+            ) : (
+              <>
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>
+                  {lessonSummary ? '🔄 Trích xuất & Đọc lại tóm tắt' : '📖 Tóm tắt nội dung bài học'}
+                </span>
+              </>
+            )}
+          </button>
+
+          {lessonSummary && (
+            <button
+              type="button"
+              onClick={handleToggleSpeakSummary}
+              className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1.5 shadow-md cursor-pointer border transition-all ${
+                isSpeakingSummary
+                  ? 'bg-amber-400 text-slate-950 border-white animate-pulse'
+                  : 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-400'
+              }`}
+            >
+              {isSpeakingSummary ? (
+                <>
+                  <VolumeX className="w-3.5 h-3.5" />
+                  <span>Đang đọc... (Bấm để dừng)</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>Nghe đọc tóm tắt</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {isSummarizingLesson && summaryStatusMessage && (
+        <div className="bg-slate-950/80 border border-emerald-500/50 rounded-xl p-2.5 flex items-center gap-2 text-xs text-emerald-200">
+          <RefreshCw className="w-4 h-4 animate-spin text-amber-400 shrink-0" />
+          <span className="font-bold">{summaryStatusMessage}</span>
+        </div>
+      )}
+
+      {lessonSummary && (
+        <div className="bg-slate-950/90 border border-emerald-500/50 rounded-xl p-3 space-y-2.5 max-h-64 overflow-y-auto text-left">
+          {/* 1. Tên bài học */}
+          <div className="border-b border-slate-800 pb-2">
+            <div className="text-[10px] font-black text-amber-400 uppercase tracking-wider">
+              1. TÊN BÀI HỌC:
+            </div>
+            <div className="text-xs sm:text-sm font-black text-white uppercase mt-0.5">
+              {lessonSummary.lessonTitle}
+            </div>
+          </div>
+
+          {/* 2. Nội dung tóm tắt bài học & 3. Phần nội dung cần tóm tắt */}
+          <div className="space-y-2">
+            <div className="text-[10px] font-black text-emerald-400 uppercase tracking-wider">
+              2. NỘI DUNG TÓM TẮT BÀI HỌC (ĐẦY ĐỦ TRỌNG TÂM - KHÔNG BỎ SÓT NỘI DUNG):
+            </div>
+
+            {lessonSummary.overview && (
+              <div className="text-xs text-slate-200 font-semibold bg-slate-900/90 border border-slate-800 rounded-lg p-2 leading-relaxed">
+                {lessonSummary.overview}
+              </div>
+            )}
+
+            {Array.isArray(lessonSummary.sections) && lessonSummary.sections.length > 0 && (
+              <div className="space-y-2">
+                {lessonSummary.sections.map((sec, sIdx) => (
+                  <div
+                    key={sIdx}
+                    className="bg-slate-900/95 border border-emerald-500/30 rounded-xl p-2.5 space-y-1"
+                  >
+                    <div className="text-xs font-black text-amber-300">
+                      {sec.heading}
+                    </div>
+                    <ul className="space-y-1 pl-3 list-disc text-xs text-slate-200 leading-relaxed">
+                      {sec.points.map((pt, pIdx) => (
+                        <li key={pIdx} className="break-words">
+                          {pt}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {lessonSummary.keyTakeaway && (
+              <div className="bg-amber-950/60 border border-amber-400/50 rounded-xl p-2.5 text-xs text-amber-200 font-bold leading-relaxed">
+                🌟 <strong className="text-amber-300 uppercase">Ghi nhớ trọng tâm:</strong>{' '}
+                {lessonSummary.keyTakeaway}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 
   return (
@@ -1062,6 +1313,9 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                   );
                 })}
               </div>
+
+              {/* CHỨC NĂNG TÓM TẮT NỘI DUNG BÀI HỌC ĐẶT NGAY PHÍA TRÊN BẮT ĐẦU TRÒ CHƠI */}
+              {renderLessonSummaryBox()}
 
               {/* Action Buttons for Preview */}
               <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-800">
@@ -1821,6 +2075,9 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                   <span className="font-bold">{statusMessage}</span>
                 </div>
               )}
+
+              {/* CHỨC NĂNG TÓM TẮT NỘI DUNG BÀI HỌC ĐẶT NGAY PHÍA TRÊN NÚT BẮT ĐẦU TRÒ CHƠI */}
+              {renderLessonSummaryBox()}
 
               {/* SUBMIT BUTTON - BẮT ĐẦU VÀO TRÒ CHƠI */}
               <button

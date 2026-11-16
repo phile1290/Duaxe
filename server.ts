@@ -19,19 +19,58 @@ const __dirname = path.dirname(__filename);
 const STABLE_GEMINI_MODELS = ['gemini-3-flash-preview'];
 
 /**
+ * Khôi phục tự động các từ tiếng Việt bị mất ký tự đầu (ví dụ: "àn hình" -> "màn hình", "Àn hình" -> "Màn hình", "àn phím" -> "bàn phím")
+ * đảm bảo câu hỏi, đáp án và âm thanh phát ra luôn đầy đủ 100% từng ký tự.
+ */
+function repairTruncatedVietnameseTextServer(rawText: string): string {
+  let text = String(rawText || '').normalize('NFC').trim();
+  if (!text) return '';
+
+  text = text
+    .replace(/(^|[\s"'(“‘\[])Àn\s+hình\b/g, '$1Màn hình')
+    .replace(/(^|[\s"'(“‘\[])àn\s+hình\b/g, '$1màn hình')
+    .replace(/(^|[\s"'(“‘\[])Àn\s+phím\b/g, '$1Bàn phím')
+    .replace(/(^|[\s"'(“‘\[])àn\s+phím\b/g, '$1bàn phím')
+    .replace(/(^|[\s"'(“‘\[])Àn\s+di\s+chuột\b/g, '$1Bàn di chuột')
+    .replace(/(^|[\s"'(“‘\[])àn\s+di\s+chuột\b/g, '$1bàn di chuột')
+    .replace(/(^|[\s"'(“‘\[])Àn\s+làm\s+việc\b/g, '$1Bàn làm việc')
+    .replace(/(^|[\s"'(“‘\[])àn\s+làm\s+việc\b/g, '$1bàn làm việc')
+    .replace(/(^|[\s"'(“‘\[])Ản\s+đồ\b/g, '$1Bản đồ')
+    .replace(/(^|[\s"'(“‘\[])ản\s+đồ\b/g, '$1bản đồ')
+    .replace(/(^|[\s"'(“‘\[])Ảng\s+số\s+liệu\b/g, '$1Bảng số liệu')
+    .replace(/(^|[\s"'(“‘\[])ảng\s+số\s+liệu\b/g, '$1bảng số liệu')
+    .replace(/(^|[\s"'(“‘\[])Ảng\s+công\s+việc\b/g, '$1Bảng công việc')
+    .replace(/(^|[\s"'(“‘\[])ảng\s+công\s+việc\b/g, '$1bảng công việc')
+    .replace(/(^|[\s"'(“‘\[])Áy\s+tính\b/g, '$1Máy tính')
+    .replace(/(^|[\s"'(“‘\[])áy\s+tính\b/g, '$1máy tính')
+    .replace(/(^|[\s"'(“‘\[])Áy\s+in\b/g, '$1Máy in')
+    .replace(/(^|[\s"'(“‘\[])áy\s+in\b/g, '$1máy in')
+    .replace(/(^|[\s"'(“‘\[])Áy\s+tìm\s+kiếm\b/g, '$1Máy tìm kiếm')
+    .replace(/(^|[\s"'(“‘\[])áy\s+tìm\s+kiếm\b/g, '$1máy tìm kiếm')
+    .replace(/(^|[\s"'(“‘\[])Huột\s+máy\s+tính\b/g, '$1Chuột máy tính')
+    .replace(/(^|[\s"'(“‘\[])huột\s+máy\s+tính\b/g, '$1chuột máy tính')
+    .replace(/(^|[\s"'(“‘\[])Ềm\s+(?=[A-Za-zÀ-ỹ])/g, '$1Phần mềm ')
+    .replace(/(^|[\s"'(“‘\[])ềm\s+(?=[A-Za-zÀ-ỹ])/g, '$1phần mềm ');
+
+  return text;
+}
+
+/**
  * Loại bỏ triệt để nhãn A., B., C., D. bị lặp ở đầu nội dung đáp án
- * Ví dụ: "A. Bàn phím" -> "Bàn phím", "(B) Màn hình" -> "Màn hình", "Đáp án C: Chuột máy tính" -> "Chuột máy tính"
+ * NHƯNG TUYỆT ĐỐI KHÔNG BAO GIỜ cắt mất chữ cái đầu của từ tiếng Việt hoặc tiếng Anh!
  */
 function stripOptionPrefixServer(rawOption: string): string {
-  let text = String(rawOption || '')
-    .normalize('NFC')
-    .trim();
+  let text = repairTruncatedVietnameseTextServer(String(rawOption || ''));
   if (!text) return '';
 
   for (let i = 0; i < 3; i++) {
     const next = text
       .replace(
-        /^(?:(?:đáp\s*án|phương\s*án|lựa\s*chọn|câu)\s*)?(?:[\(\[\{]?\s*[A-Da-d]\s*[\)\]\}]?\s*[\.\:\)\-\/–—]+|[\(\[\{][A-Da-d][\)\]\}]\s+)\s*/i,
+        /^(?:(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+)?[\(\[\{][A-Da-d][\)\]\}]\s*[\.\:\;\-\–\—]?\s+/i,
+        ''
+      )
+      .replace(
+        /^(?:(?:đáp\s*án|phương\s*án|lựa\s*chọn)\s+)?[A-Da-d]\s*(?:[\.\:\)\/]\s+|\s+[\-\–\—]\s+)/i,
         ''
       )
       .trim();
@@ -41,7 +80,7 @@ function stripOptionPrefixServer(rawOption: string): string {
       break;
     }
   }
-  return text;
+  return repairTruncatedVietnameseTextServer(text);
 }
 
 function stripDecorativeEmojisServer(text: string): string {
@@ -55,6 +94,7 @@ function stripDecorativeEmojisServer(text: string): string {
  * Loại bỏ các cụm từ đánh đố dựa trên vị trí trình bày/bố cục văn bản sách giáo khoa
  * (ví dụ: hỏi gạch đầu hàng thứ mấy, mục số mấy, dòng thứ mấy, đoạn thứ mấy...)
  * và chuyển hóa thành câu hỏi kiến thức trực diện, độc lập, dễ hiểu cho học sinh.
+ * TUYỆT ĐỐI KHÔNG cắt chữ cái đầu của các cụm từ thông thường như "Trong phần màn hình...", "Trong phần mềm...".
  */
 function sanitizePedagogicalQuestionStemServer(
   rawQuestion: string,
@@ -62,20 +102,18 @@ function sanitizePedagogicalQuestionStemServer(
   correctIndex: number,
   explanation: string
 ): string {
-  let q = String(rawQuestion || '')
-    .normalize('NFC')
-    .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)-]?\s*/i, '')
-    .trim();
+  let q = repairTruncatedVietnameseTextServer(
+    String(rawQuestion || '')
+      .normalize('NFC')
+      .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)\-]\s+/i, '')
+      .trim()
+  );
   if (!q) return '';
 
-  // 1. Xóa các cụm mở đầu tham chiếu vị trí/bố cục hình thức của văn bản
+  // 1. Chỉ xóa các cụm mở đầu khi có từ khóa bố cục rõ ràng ("gạch đầu hàng/dòng", "chấm tròn thứ", "dòng thứ", "đoạn thứ") đi kèm dấu phẩy/hai chấm
   q = q
     .replace(
-      /^(?:theo|dựa\s+vào|căn\s+cứ\s+vào|ở|trong|tại)\s+(?:gạch\s+đầu\s+(?:hàng|dòng)|dấu\s+gạch\s+ngang|chấm\s+tròn|ý|dòng|đoạn|khổ|mục|nội\s+dung|phần|bảng|hộp\s+thông\s+tin)\s*(?:số|thứ)?\s*(?:\d+|[ivx]+|một|hai|ba|bốn|năm|sáu|nhất|nhì|tư|đầu\s+tiên|cuối\s+cùng)(?:\s+(?:của|trong|thuộc)\s+(?:nội\s+dung|mục|phần|bài\s+học|hoạt\s+động|trang)\s*(?:số|thứ)?\s*(?:\d+|[a-z]|[ivx]+|một|hai|ba|bốn|năm)?)?\s*[,.:;-]?\s*/i,
-      ''
-    )
-    .replace(
-      /^(?:theo|trong|ở)\s+(?:nội\s+dung|mục|phần|hoạt\s+động)\s*(?:số|thứ)?\s*(?:\d+|[a-z]|[ivx]+|một|hai|ba|bốn|năm)(?:\s*,\s*(?:gạch\s+đầu\s+(?:hàng|dòng)|ý|dòng|đoạn)\s*(?:số|thứ)?\s*(?:\d+|một|hai|ba|bốn|năm|nhất|nhì|tư))?\s*[,.:;-]?\s*/i,
+      /^(?:theo|dựa\s+vào|căn\s+cứ\s+vào|ở|trong|tại)\s+(?:gạch\s+đầu\s+(?:hàng|dòng)|dấu\s+gạch\s+ngang|chấm\s+tròn)\s+(?:số\s+|thứ\s+)?(?:\d+|một|hai|ba|bốn|năm|sáu|nhất|nhì|tư|đầu\s+tiên|cuối\s+cùng)\b[^,:;]*[,:]\s+/i,
       ''
     )
     .trim();
@@ -87,12 +125,7 @@ function sanitizePedagogicalQuestionStemServer(
     );
 
   if (isLayoutMemorizationQuestion) {
-    const cleanExp = String(explanation || '')
-      .replace(
-        /^(?:theo|ở|trong)\s+(?:gạch\s+đầu\s+(?:hàng|dòng)|mục|nội\s+dung|phần)[^,.:;]*[,.:;-]\s*/i,
-        ''
-      )
-      .trim();
+    const cleanExp = String(explanation || '').trim();
     if (cleanExp && cleanExp.length > 20) {
       q = 'Trong bài học, phát biểu nào dưới đây nêu đúng kiến thức và cách thực hiện chính xác nhất?';
     } else if (Array.isArray(options) && options[correctIndex]) {
@@ -100,6 +133,7 @@ function sanitizePedagogicalQuestionStemServer(
     }
   }
 
+  q = repairTruncatedVietnameseTextServer(q);
   if (q.length > 0) {
     q = q.charAt(0).toUpperCase() + q.slice(1);
   }
@@ -156,10 +190,10 @@ function sanitizeQuestionsArrayServer(questions: any[]): any[] {
       explanation
     );
 
-    const rawOptionVisuals = Array.isArray(q.optionVisuals)
+    const rawOptionVisuals: string[] = Array.isArray(q.optionVisuals)
       ? q.optionVisuals.map((v: any) => String(v || '').trim()).filter(Boolean)
       : [];
-    const uniqueOptionVisuals = new Set(rawOptionVisuals.map((v) => v.toLowerCase()));
+    const uniqueOptionVisuals = new Set(rawOptionVisuals.map((v: string) => v.toLowerCase()));
     const isOptionsImageMode =
       q.visualDisplayMode === 'options_image' &&
       rawOptionVisuals.length === 4 &&
@@ -192,7 +226,7 @@ function sanitizeQuestionsArrayServer(questions: any[]): any[] {
       ...q,
       question: cleanedQuestion || q.question,
       options: hasQuestionVisual
-        ? rawOptions.map((opt) => stripDecorativeEmojisServer(opt) || opt)
+        ? rawOptions.map((opt: string) => stripDecorativeEmojisServer(opt) || opt)
         : rawOptions,
       visualDisplayMode: hasQuestionVisual ? 'question_image' : q.visualDisplayMode || 'question_image',
       visualKey: inferredVisualKey,
@@ -897,6 +931,128 @@ Nhiệm vụ của bạn:
           return res.status(200).json({
             success: true,
             data: parsedLocate,
+          });
+        }
+      }
+
+      // ACTION: TÓM TẮT TOÀN BỘ NỘI DUNG TRỌNG TÂM CỦA BÀI HỌC (KHÔNG BỎ SÓT BẤT KỲ NỘI DUNG NÀO)
+      if (action === 'summarize-lesson') {
+        const summaryParts: any[] = [];
+        if (Array.isArray(pdfPageImages) && pdfPageImages.length > 0) {
+          for (const pageImg of pdfPageImages) {
+            if (pageImg && pageImg.data) {
+              summaryParts.push({
+                text: `Trang sách giáo khoa PDF (Trang số ${pageImg.pageNumber}):`,
+              });
+              summaryParts.push({
+                inlineData: {
+                  mimeType: pageImg.mimeType || 'image/jpeg',
+                  data: pageImg.data,
+                },
+              });
+            }
+          }
+        } else if (pdfBase64 && pdfBase64.length <= 18_500_000) {
+          summaryParts.push({
+            inlineData: {
+              mimeType: 'application/pdf',
+              data: pdfBase64,
+            },
+          });
+        }
+
+        const effectiveTitle = (resolvedLessonTitleFromToc || lessonTitle || 'BÀI HỌC').trim();
+        const summarySystemInstruction = `Bạn là Chuyên gia Giáo dục Tiểu học & THCS hàng đầu tại Việt Nam.
+Nhiệm vụ của bạn là đọc toàn bộ thông tin tên bài học "${effectiveTitle}" (Môn: ${subject}, Khối ${detectedGrade} ${
+          className ? `- Lớp ${className}` : ''
+        }) và toàn bộ các trang Sách Giáo Khoa đính kèm để TRÍCH XUẤT VÀ TÓM TẮT ĐẦY ĐỦ TẤT CẢ CÁC NỘI DUNG TRỌNG TÂM CỦA BÀI HỌC.
+
+YÊU CẦU BẮT BUỘC TUYỆT ĐỐI:
+1. BÁM SÁT 100% NỘI DUNG BÀI HỌC TRONG SÁCH GIÁO KHOA & THÔNG TIN NGƯỜI DÙNG CUNG CẤP:
+   - Giữ đúng tên bài học chính xác viết IN HOA TOÀN BỘ trong trường "lessonTitle" (Ví dụ: "${effectiveTitle.toUpperCase()}").
+2. TRÍCH XUẤT TOÀN DIỆN — TUYỆT ĐỐI KHÔNG BỎ SÓT BẤT KỲ NỘI DUNG HAY MỤC NÀO TRONG BÀI HỌC:
+   - Đọc kỹ từ đầu bài học đến cuối bài học (tất cả các mục 1, 2, 3..., các hoạt động Khởi động, Khám phá, Luyện tập, Vận dụng, hộp Ghi nhớ / Em cần biết).
+   - Liệt kê đầy đủ từng mục vào mảng "sections", mỗi mục gồm:
+     + "heading": Tên mục hoặc chủ đề trọng tâm rõ ràng, đầy đủ (Ví dụ: "1. Khái niệm và ý nghĩa...", "2. Các bước thực hiện...", "3. Lưu ý và vận dụng thực tế...").
+     + "points": Mảng các ý tóm tắt trọng tâm của mục đó. Mỗi ý phải viết thành câu hoàn chỉnh, rõ ràng, chuẩn xác từng chữ, dễ hiểu cho học sinh và phù hợp để đọc thành tiếng bằng giọng nói AI (không dùng ký hiệu viết tắt khó hiểu, không cắt bớt chữ).
+3. "overview": 1-2 câu giới thiệu khái quát mục tiêu và nội dung chính của bài học.
+4. "keyTakeaway": Nội dung cốt lõi / Ghi nhớ trọng tâm quan trọng nhất mà học sinh cần nắm vững sau bài học.`;
+
+        const summaryPromptText = `Hãy trích xuất dữ liệu toàn bộ nội dung bài học và tóm tắt đầy đủ các nội dung trọng tâm (không bỏ sót bất kỳ nội dung nào) cho bài học:
+- Tên bài học: "${effectiveTitle}"
+- Môn học: ${subject} (Khối ${detectedGrade})
+${content ? `- Ghi chú bổ sung: ${content}` : ''}
+${
+  extractedPdfText
+    ? `\n=== NỘI DUNG VĂN BẢN TRÍCH XUẤT TỪ SÁCH GIÁO KHOA PDF ===\n${extractedPdfText}\n========================================================\n`
+    : ''
+}`;
+
+        summaryParts.push({ text: summaryPromptText });
+
+        const summarySchema = {
+          type: Type.OBJECT,
+          properties: {
+            lessonTitle: { type: Type.STRING },
+            subject: { type: Type.STRING },
+            grade: { type: Type.INTEGER },
+            overview: { type: Type.STRING },
+            sections: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  heading: { type: Type.STRING },
+                  points: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                },
+                required: ['heading', 'points'],
+              },
+            },
+            keyTakeaway: { type: Type.STRING },
+          },
+          required: ['lessonTitle', 'overview', 'sections', 'keyTakeaway'],
+        };
+
+        for (const modelName of STABLE_GEMINI_MODELS) {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: summaryParts.length === 1 ? summaryPromptText : { parts: summaryParts },
+            config: {
+              systemInstruction: summarySystemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: summarySchema,
+            },
+          });
+
+          const parsedSummary = JSON.parse(response.text || '{}');
+          parsedSummary.lessonTitle = repairTruncatedVietnameseTextServer(
+            String(resolvedLessonTitleFromToc || parsedSummary.lessonTitle || lessonTitle || '')
+              .trim()
+              .toUpperCase()
+          );
+          parsedSummary.subject = subject;
+          parsedSummary.grade = detectedGrade;
+          parsedSummary.overview = repairTruncatedVietnameseTextServer(parsedSummary.overview || '');
+          parsedSummary.keyTakeaway = repairTruncatedVietnameseTextServer(
+            parsedSummary.keyTakeaway || ''
+          );
+          if (Array.isArray(parsedSummary.sections)) {
+            parsedSummary.sections = parsedSummary.sections.map((sec: any) => ({
+              heading: repairTruncatedVietnameseTextServer(sec?.heading || ''),
+              points: Array.isArray(sec?.points)
+                ? sec.points
+                    .map((p: any) => repairTruncatedVietnameseTextServer(String(p || '')))
+                    .filter(Boolean)
+                : [],
+            }));
+          }
+
+          return res.status(200).json({
+            success: true,
+            data: parsedSummary,
           });
         }
       }
