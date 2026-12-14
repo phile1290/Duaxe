@@ -11,9 +11,20 @@ export interface OptionVisualIllustrationProps {
   optionText: string;
   visualSpec?: string;
   optionSvg?: string;
+  optionImageUrl?: string | null;
+  isPdfImport?: boolean;
   optionIndex: number;
   visualType?: Question['visualType'];
   questionText?: string;
+}
+
+export function isSafeRasterDataUrl(url?: string | null): url is string {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.length <= 2_500_000 &&
+    /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)
+  );
 }
 
 /**
@@ -1233,6 +1244,13 @@ export function getOptionVisualSignature(
  * Kiểm tra xem cả 4 phương án A, B, C, D có đều sở hữu hình ảnh minh họa trực quan và phân biệt rõ ràng với nhau hay không
  */
 export function areAllFourOptionsVisuallyDistinct(question: Question): boolean {
+  if (
+    Array.isArray(question.optionImageUrls) &&
+    question.optionImageUrls.some((u) => isSafeRasterDataUrl(u))
+  ) {
+    return true;
+  }
+
   const options = question.options || [];
   if (options.length !== 4) return false;
 
@@ -1256,6 +1274,14 @@ export function areAllFourOptionsVisuallyDistinct(question: Question): boolean {
  * Kiểm tra xem bản thân câu hỏi có thực sự sở hữu một hình ảnh minh họa chính xác, trực quan hay không.
  */
 export function hasAccurateQuestionVisual(question: Question): boolean {
+  if (isSafeRasterDataUrl(question.questionImageUrl)) {
+    return true;
+  }
+
+  if (question.sourceType === 'pdf_import') {
+    return false;
+  }
+
   const qText = (question.question || '').trim();
   const rawVisualData = (question.visualData || '').trim();
   const correctOpt =
@@ -1328,6 +1354,25 @@ export function hasAccurateQuestionVisual(question: Question): boolean {
  * 3. Khi đáp án A, B, C, D đã thể hiện hình ảnh ('options_image') -> Câu hỏi TUYỆT ĐỐI KHÔNG thể hiện hình ảnh (chỉ hiển thị văn bản).
  */
 export function resolveVisualDisplayMode(question: Question): VisualDisplayMode {
+  // 0. Ưu tiên tuyệt đối hình ảnh thực tế được trích xuất trực tiếp từ file PDF bộ câu hỏi của giáo viên
+  const hasRealQuestionImage = isSafeRasterDataUrl(question.questionImageUrl);
+  const hasRealOptionImages =
+    Array.isArray(question.optionImageUrls) &&
+    question.optionImageUrls.some((u) => isSafeRasterDataUrl(u));
+
+  if (hasRealQuestionImage && hasRealOptionImages) {
+    return 'both_images';
+  }
+  if (hasRealQuestionImage) {
+    return 'question_image';
+  }
+  if (hasRealOptionImages) {
+    return 'options_image';
+  }
+  if (question.sourceType === 'pdf_import') {
+    return 'text_only';
+  }
+
   const qText = (question.question || '').toLowerCase().trim();
   const options = question.options || [];
 
@@ -1399,14 +1444,14 @@ export function resolveVisualDisplayMode(question: Question): VisualDisplayMode 
 }
 
 /**
- * Trả về danh sách 4 mô tả hình ảnh cho 4 đáp án CHỈ KHI câu hỏi ở chế độ 'options_image'.
- * Nếu câu hỏi đã hiển thị hình ảnh ('question_image') hoặc 'text_only', hàm trả về null để đáp án chỉ hiển thị VĂN BẢN!
+ * Trả về danh sách 4 mô tả hình ảnh cho 4 đáp án KHI câu hỏi ở chế độ 'options_image' hoặc 'both_images'.
+ * Nếu câu hỏi ở chế độ 'question_image' (AI) hoặc 'text_only', trả về null để đáp án chỉ hiển thị VĂN BẢN!
  */
 export function getUniformOptionVisuals(question: Question): string[] | null {
   if (!question.options || question.options.length === 0) return null;
 
   const mode = resolveVisualDisplayMode(question);
-  if (mode !== 'options_image') {
+  if (mode !== 'options_image' && mode !== 'both_images') {
     return null;
   }
 
@@ -2962,12 +3007,34 @@ export const OptionVisualIllustration: React.FC<OptionVisualIllustrationProps> =
   optionText,
   visualSpec,
   optionSvg,
+  optionImageUrl,
+  isPdfImport = false,
+  optionIndex,
   visualType,
   questionText = '',
 }) => {
+  // 0a. Ưu tiên tuyệt đối HÌNH ẢNH THỰC TẾ trích xuất trực tiếp từ file PDF bộ câu hỏi của giáo viên
+  if (isSafeRasterDataUrl(optionImageUrl)) {
+    return (
+      <div className="w-full h-28 sm:h-36 rounded-xl bg-white border-2 border-white/80 flex items-center justify-center p-1.5 overflow-hidden shadow-md">
+        <img
+          src={optionImageUrl}
+          alt={`Hình ảnh minh họa đáp án ${String.fromCharCode(65 + optionIndex)}`}
+          className="max-h-full max-w-full object-contain rounded-md"
+          draggable={false}
+        />
+      </div>
+    );
+  }
+
+  // Nếu câu hỏi nhập từ file PDF mà đáp án này không có hình thực tế trong PDF -> KHÔNG tự bịa SVG
+  if (isPdfImport) {
+    return null;
+  }
+
   const combinedSpec = `${optionText || ''} ${visualSpec || ''}`.trim();
 
-  // 0. Nếu có SVG trực tiếp từ AI và hợp lệ
+  // 0b. Nếu có SVG trực tiếp từ AI và hợp lệ
   if (optionSvg && optionSvg.trim().startsWith('<svg') && optionSvg.trim().endsWith('</svg>')) {
     return (
       <div
@@ -3095,7 +3162,26 @@ export const QuestionVisualIllustration: React.FC<QuestionVisualIllustrationProp
   compact = false,
 }) => {
   const mode = resolveVisualDisplayMode(question);
-  if (mode !== 'question_image') {
+  if (mode !== 'question_image' && mode !== 'both_images') {
+    return null;
+  }
+
+  // 0a. Ưu tiên tuyệt đối HÌNH ẢNH THỰC TẾ trích xuất trực tiếp từ file PDF bộ câu hỏi của giáo viên
+  if (isSafeRasterDataUrl(question.questionImageUrl)) {
+    const imgBoxHeight = compact ? 'max-h-40 sm:max-h-48' : 'max-h-52 sm:max-h-60';
+    return (
+      <div className="w-full rounded-2xl bg-white border-2 border-amber-400/80 p-2 sm:p-2.5 flex items-center justify-center shadow-lg overflow-hidden">
+        <img
+          src={question.questionImageUrl}
+          alt="Hình ảnh minh họa câu hỏi"
+          className={`${imgBoxHeight} max-w-full object-contain rounded-lg`}
+          draggable={false}
+        />
+      </div>
+    );
+  }
+
+  if (question.sourceType === 'pdf_import') {
     return null;
   }
 
@@ -3109,7 +3195,7 @@ export const QuestionVisualIllustration: React.FC<QuestionVisualIllustrationProp
 
   const containerHeight = compact ? 'h-24 sm:h-28' : 'h-32 sm:h-36';
 
-  // 0. Nếu câu hỏi có SVG trực tiếp từ AI
+  // 0b. Nếu câu hỏi có SVG trực tiếp từ AI
   if (
     question.questionSvg &&
     question.questionSvg.trim().startsWith('<svg') &&

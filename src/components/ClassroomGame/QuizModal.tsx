@@ -67,8 +67,13 @@ export const QuizModal: React.FC<QuizModalProps> = ({
   const timeRatio = (timeLeft / totalTime) * 100;
   const visualMode = resolveVisualDisplayMode(question);
   const uniformOptionVisuals =
-    visualMode === 'options_image' ? getUniformOptionVisuals(question) : null;
-  const showQuestionImage = visualMode === 'question_image' && !uniformOptionVisuals;
+    visualMode === 'options_image' || visualMode === 'both_images'
+      ? getUniformOptionVisuals(question)
+      : null;
+  const showQuestionImage =
+    visualMode === 'question_image' || visualMode === 'both_images';
+  const showOptionImages = Boolean(uniformOptionVisuals);
+  const isPdfImportedQuestion = question.sourceType === 'pdf_import';
 
   return (
     <div className="absolute inset-x-0 bottom-4 sm:bottom-6 mx-auto w-11/12 max-w-4xl z-30">
@@ -151,21 +156,25 @@ export const QuizModal: React.FC<QuizModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           {question.options.map((opt, idx) => {
             const col = optionColors[idx];
+            const optImgUrl = question.optionImageUrls?.[idx] || null;
             const stripped = stripOptionPrefix(opt);
-            const cleanOpt = showQuestionImage
-              ? stripDecorativeEmojis(stripped) || stripped
-              : stripped;
+            const cleanOpt =
+              showQuestionImage && !showOptionImages && !isPdfImportedQuestion
+                ? stripDecorativeEmojis(stripped) || stripped
+                : stripped;
             return (
               <button
                 key={idx}
                 onClick={() => onAnswer(idx)}
                 className={`group relative flex flex-col gap-2 p-3.5 sm:p-4 rounded-2xl ${col.bg} border-2 ${col.border} text-white font-bold text-left transition-all duration-150 transform hover:scale-[1.02] active:scale-[0.98] shadow-lg shadow-black/30 cursor-pointer`}
               >
-                {!showQuestionImage && uniformOptionVisuals && (
+                {showOptionImages && uniformOptionVisuals && (
                   <OptionVisualIllustration
                     optionText={cleanOpt}
                     visualSpec={uniformOptionVisuals[idx]}
                     optionSvg={question.optionSvgs?.[idx]}
+                    optionImageUrl={optImgUrl}
+                    isPdfImport={isPdfImportedQuestion}
                     optionIndex={idx}
                     visualType={question.visualType}
                     questionText={question.question}
@@ -176,7 +185,7 @@ export const QuizModal: React.FC<QuizModalProps> = ({
                     {col.label}
                   </span>
                   <span className="text-base sm:text-lg flex-1 font-semibold leading-snug">
-                    {cleanOpt}
+                    {cleanOpt || (optImgUrl ? `Hình ${col.label}` : '')}
                   </span>
                   <span className="text-xs text-white/60 font-mono hidden md:inline">[{idx + 1}]</span>
                 </div>

@@ -49,21 +49,43 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
 
   const visualMode = resolveVisualDisplayMode(question);
   const uniformOptionVisuals =
-    visualMode === 'options_image' ? getUniformOptionVisuals(question) : null;
-  // Loại trừ lẫn nhau tuyệt đối: Câu hỏi có hình thì đáp án không có hình, và ngược lại
-  const showQuestionImage = visualMode === 'question_image' && !uniformOptionVisuals;
+    visualMode === 'options_image' || visualMode === 'both_images'
+      ? getUniformOptionVisuals(question)
+      : null;
+  const showQuestionImage =
+    visualMode === 'question_image' || visualMode === 'both_images';
+  const showOptionImages = Boolean(uniformOptionVisuals);
+  const isPdfImportedQuestion = question.sourceType === 'pdf_import';
 
-  // Đảm bảo loại bỏ 100% nhãn A., B., C., D. thừa và loại bỏ emoji trang trí ở đáp án khi câu hỏi đã có hình ảnh
+  // Đảm bảo loại bỏ 100% nhãn A., B., C., D. thừa và loại bỏ emoji trang trí ở đáp án khi câu hỏi AI đã có hình ảnh
   const cleanOptions = React.useMemo(
     () =>
-      (question.options || []).map((opt) => {
-        const stripped = stripOptionPrefix(opt);
-        return showQuestionImage ? stripDecorativeEmojis(stripped) || stripped : stripped;
+      (question.options || []).map((opt, idx) => {
+        const raw = String(opt ?? '').trim();
+        if (!raw && question.optionImageUrls?.[idx]) {
+          return '';
+        }
+        const stripped = stripOptionPrefix(raw);
+        return showQuestionImage && !showOptionImages && !isPdfImportedQuestion
+          ? stripDecorativeEmojis(stripped) || stripped
+          : stripped;
       }),
-    [question.options, showQuestionImage]
+    [question.options, question.optionImageUrls, showQuestionImage, showOptionImages, isPdfImportedQuestion]
+  );
+
+  // Văn bản chuẩn để phát âm thanh TTS (nếu đáp án chỉ là hình ảnh không có chữ -> đọc "Hình A", "Hình B"...)
+  const spokenOptions = React.useMemo(
+    () =>
+      cleanOptions.map((opt, idx) =>
+        opt.trim() ? opt : `Hình ${String.fromCharCode(65 + idx)}`
+      ),
+    [cleanOptions]
   );
 
   const displayQuestionText = React.useMemo(() => {
+    if (isPdfImportedQuestion) {
+      return question.question;
+    }
     const sanitized = sanitizePedagogicalQuestionStem(
       question.question,
       cleanOptions,
@@ -71,15 +93,25 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
       question.explanation || ''
     );
     const baseText = sanitized || question.question;
-    return uniformOptionVisuals ? stripDecorativeEmojis(baseText) || baseText : baseText;
-  }, [question.question, cleanOptions, question.correctIndex, question.explanation, uniformOptionVisuals]);
+    return showOptionImages && !showQuestionImage
+      ? stripDecorativeEmojis(baseText) || baseText
+      : baseText;
+  }, [
+    isPdfImportedQuestion,
+    question.question,
+    cleanOptions,
+    question.correctIndex,
+    question.explanation,
+    showOptionImages,
+    showQuestionImage,
+  ]);
 
   const handleChangeSpeechRate = (newRate: number) => {
     sound.unlockAudio();
     sound.setSpeechRate(newRate);
     setSpeechRate(newRate);
     if (isQuestionStarted) {
-      sound.speakQuestionAndOptions(questionNumber, displayQuestionText, cleanOptions, {
+      sound.speakQuestionAndOptions(questionNumber, displayQuestionText, spokenOptions, {
         onStart: () => setIsSpeakingText(true),
         onEnd: () => setIsSpeakingText(false),
       });
@@ -145,7 +177,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
     startTimeRef.current = Date.now();
     setIsQuestionStarted(true);
     // Gọi đọc âm thanh trực tiếp trong sự kiện người dùng bấm nút để tương thích tuyệt đối với iOS Safari & Android
-    sound.speakQuestionAndOptions(questionNumber, displayQuestionText, cleanOptions, {
+    sound.speakQuestionAndOptions(questionNumber, displayQuestionText, spokenOptions, {
       onStart: () => setIsSpeakingText(true),
       onEnd: () => setIsSpeakingText(false),
     });
@@ -177,7 +209,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
       setIsSpeakingText(false);
       return;
     }
-    sound.speakQuestionAndOptions(questionNumber, displayQuestionText, cleanOptions, {
+    sound.speakQuestionAndOptions(questionNumber, displayQuestionText, spokenOptions, {
       onStart: () => setIsSpeakingText(true),
       onEnd: () => setIsSpeakingText(false),
     });
@@ -191,11 +223,14 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
       return;
     }
     const cleanOpt = stripOptionPrefix(optText);
-    sound.speakVietnameseText(`Đáp án ${optLabel}: ${cleanOpt}`, {
-      interrupt: true,
-      onStart: () => setIsSpeakingText(true),
-      onEnd: () => setIsSpeakingText(false),
-    });
+    sound.speakVietnameseText(
+      `Đáp án ${optLabel}: ${cleanOpt || `Hình ${optLabel}`}`,
+      {
+        interrupt: true,
+        onStart: () => setIsSpeakingText(true),
+        onEnd: () => setIsSpeakingText(false),
+      }
+    );
   };
 
   useEffect(() => {
@@ -487,21 +522,26 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
           {displayQuestionText}
         </h2>
 
-        {showQuestionImage && !uniformOptionVisuals && (
+        {showQuestionImage && (
           <div className="pt-1">
-            <QuestionVisualIllustration question={question} index={questionNumber} compact />
+            <QuestionVisualIllustration
+              question={question}
+              index={questionNumber}
+              compact={showOptionImages}
+            />
           </div>
         )}
       </div>
 
-      {/* 3. Các Đáp Án A, B, C, D Đặt Dọc Ở Khung 2/3 Màn Hình Với Kích Thước Chữ To Rõ Ràng */}
+      {/* 3. Các Đáp Án A, B, C, D Đặt Ở Khung 2/3 Màn Hình Với Kích Thước Chữ & Hình Ảnh To Rõ Ràng */}
       <div
-        className={`flex-1 flex flex-col justify-between ${
-          !showQuestionImage && uniformOptionVisuals ? 'grid grid-cols-2 gap-2.5' : 'gap-2.5 sm:gap-3'
+        className={`flex-1 ${
+          showOptionImages ? 'grid grid-cols-2 gap-2.5' : 'flex flex-col justify-between gap-2.5 sm:gap-3'
         }`}
       >
         {cleanOptions.map((cleanOpt, idx) => {
           const col = optionColors[idx];
+          const optImgUrl = question.optionImageUrls?.[idx] || null;
           return (
             <div
               key={idx}
@@ -518,11 +558,13 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
                 !isQuestionStarted ? 'opacity-85 ring-1 ring-white/20' : ''
               }`}
             >
-              {!showQuestionImage && uniformOptionVisuals && (
+              {showOptionImages && uniformOptionVisuals && (
                 <OptionVisualIllustration
                   optionText={cleanOpt}
                   visualSpec={uniformOptionVisuals[idx]}
                   optionSvg={question.optionSvgs?.[idx]}
+                  optionImageUrl={optImgUrl}
+                  isPdfImport={isPdfImportedQuestion}
                   optionIndex={idx}
                   visualType={question.visualType}
                   questionText={displayQuestionText}
@@ -537,7 +579,7 @@ export const QuestionHUD: React.FC<QuestionHUDProps> = ({
                     {col.label}
                   </span>
                   <span className="text-lg sm:text-xl lg:text-[22px] xl:text-2xl flex-1 font-black leading-snug break-words">
-                    {cleanOpt}
+                    {cleanOpt || (optImgUrl ? `Hình ${col.label}` : '')}
                   </span>
                 </div>
 

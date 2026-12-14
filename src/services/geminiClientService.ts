@@ -6,8 +6,18 @@ import {
 } from '../components/ClassroomGame/QuestionVisualIllustration';
 import {
   preparePdfLessonForGemini,
+  extractTeacherQuizFromPdf,
   PdfPageImagePart,
 } from './pdfProcessorService';
+
+export function isSafeRasterImageDataUrl(url?: string | null): url is string {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.length <= 2_500_000 &&
+    /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)
+  );
+}
 
 const GEMINI_API_KEY_STORAGE_KEY = 'FOREST_CLIMB_GEMINI_API_KEY_V1';
 const LEGACY_API_KEY_STORAGE_KEYS = [
@@ -380,11 +390,37 @@ export function normalizeQuestionVisuals(
   const sourceList = uniqueQuestions.length > 0 ? uniqueQuestions : [];
   if (sourceList.length === 0) return [];
 
-  // Bước 2: Chuẩn hóa từng câu hỏi và kiểm tra quy tắc hình ảnh 1 trong 2 + xóa tiền tố A., B., C., D.
+  // Bước 2: Chuẩn hóa từng câu hỏi và kiểm tra quy tắc hình ảnh + xóa tiền tố A., B., C., D.
+  const allArePdfImported = sourceList.every(
+    (q) =>
+      q.sourceType === 'pdf_import' ||
+      isSafeRasterImageDataUrl(q.questionImageUrl) ||
+      Boolean(q.optionImageUrls?.some((u) => isSafeRasterImageDataUrl(u)))
+  );
+
   const normalized = sourceList.map((q, idx) => {
+    const safeQuestionImageUrl = isSafeRasterImageDataUrl(q.questionImageUrl)
+      ? q.questionImageUrl.trim()
+      : undefined;
+    const safeOptionImageUrls: (string | null)[] | undefined = Array.isArray(q.optionImageUrls)
+      ? [0, 1, 2, 3].map((optIdx) => {
+          const candidate = q.optionImageUrls?.[optIdx];
+          return isSafeRasterImageDataUrl(candidate) ? candidate.trim() : null;
+        })
+      : undefined;
+    const hasRealOptionImages = Boolean(safeOptionImageUrls?.some(Boolean));
+    const isPdfImportedQuestion =
+      q.sourceType === 'pdf_import' || Boolean(safeQuestionImageUrl) || hasRealOptionImages;
+
     const cleanOptions =
       Array.isArray(q.options) && q.options.length === 4
-        ? q.options.map((o) => stripOptionPrefix(String(o)))
+        ? q.options.map((o, optIdx) => {
+            const rawStr = String(o ?? '').trim();
+            if (!rawStr && safeOptionImageUrls?.[optIdx]) {
+              return '';
+            }
+            return stripOptionPrefix(rawStr);
+          })
         : ['Phương án 1', 'Phương án 2', 'Phương án 3', 'Phương án 4'];
 
     const rawQText = String(q.question || `Câu hỏi ${idx + 1}`).normalize('NFC').trim();
@@ -399,15 +435,54 @@ export function normalizeQuestionVisuals(
       .normalize('NFC')
       .trim();
 
+    const isAdvanced = Boolean(
+      q.isAdvanced || q.difficulty === 'nang_cao' || isAdvFromText
+    );
+
+    // Nếu câu hỏi nhập trực tiếp từ file PDF bộ câu hỏi của giáo viên -> BẢO TOÀN 100% VĂN BẢN & HÌNH ẢNH THỰC TẾ (kể cả khi có hình ở cả câu hỏi lẫn đáp án)
+    if (isPdfImportedQuestion) {
+      const preservedQText = repairTruncatedVietnameseText(
+        rawQText
+          .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)\-]\s*/i, '')
+          .replace(/^\[(?:vận dụng\s*)?nâng cao\]\s*/i, '')
+          .trim()
+      );
+      const exactMode =
+        safeQuestionImageUrl && hasRealOptionImages
+          ? ('both_images' as const)
+          : safeQuestionImageUrl
+          ? ('question_image' as const)
+          : hasRealOptionImages
+          ? ('options_image' as const)
+          : ('text_only' as const);
+
+      return {
+        ...q,
+        id: q.id || `pdf-q-${Date.now()}-${idx + 1}`,
+        sourceType: 'pdf_import' as const,
+        question: preservedQText || rawQText,
+        options: cleanOptions,
+        correctIndex: validCorrectIndex,
+        explanation: cleanExplanation,
+        difficulty: isAdvanced ? ('nang_cao' as const) : ('co_ban' as const),
+        isAdvanced,
+        points: isAdvanced ? 15 : q.points || 10,
+        visualDisplayMode: exactMode,
+        questionImageUrl: safeQuestionImageUrl,
+        optionImageUrls: hasRealOptionImages ? safeOptionImageUrls : undefined,
+        visualKey: '',
+        visualData: '',
+        questionSvg: '',
+        optionVisuals: [],
+        optionSvgs: [],
+      };
+    }
+
     const cleanQuestionText = sanitizePedagogicalQuestionStem(
       rawQText,
       cleanOptions,
       validCorrectIndex,
       cleanExplanation
-    );
-
-    const isAdvanced = Boolean(
-      q.isAdvanced || q.difficulty === 'nang_cao' || isAdvFromText
     );
 
     // Tự động suy luận mã hình ảnh trực quan (visualKey) nếu câu hỏi chưa gắn visualKey nhưng nội dung khớp chủ đề
@@ -474,9 +549,9 @@ export function normalizeQuestionVisuals(
     };
   });
 
-  // Bước 3: Đảm bảo trong bộ câu hỏi có từ 1 đến 3 câu hỏi nâng cao
+  // Bước 3: Chỉ ép số lượng câu hỏi nâng cao cho bộ câu hỏi AI tạo; KHÔNG tự ý sửa đổi mức độ câu hỏi từ file PDF của giáo viên!
   const total = normalized.length;
-  if (total > 0) {
+  if (total > 0 && !allArePdfImported) {
     const minAdvanced = 1;
     const maxAdvanced = Math.min(3, total);
     const desiredAdvanced = total <= 5 ? 1 : total <= 10 ? 2 : Math.min(3, total);
@@ -507,6 +582,70 @@ export function normalizeQuestionVisuals(
   }
 
   return normalized;
+}
+
+/**
+ * Nhập bộ câu hỏi trắc nghiệm (kèm hình ảnh thực tế ở cả câu hỏi lẫn đáp án) trực tiếp từ file PDF do giáo viên tải lên.
+ */
+export async function importTeacherQuizFromPdf(params: {
+  pdfBase64: string;
+  lessonTitle: string;
+  subject?: string;
+  grade?: number;
+  className?: string;
+  onStatusUpdate?: (statusText: string) => void;
+}): Promise<{
+  success: boolean;
+  questions?: Question[];
+  resolvedLessonTitle?: string;
+  totalPages?: number;
+  extractedImageCount?: number;
+  isQuotaError?: boolean;
+  isAuthError?: boolean;
+  message?: string;
+}> {
+  const userKey = getStoredGeminiApiKey();
+
+  try {
+    const res = await extractTeacherQuizFromPdf({
+      pdfBase64: params.pdfBase64,
+      lessonTitle: params.lessonTitle,
+      subject: params.subject || 'Tin học',
+      grade: params.grade || 4,
+      className: params.className || '',
+      apiKey: userKey || undefined,
+      onStatusUpdate: params.onStatusUpdate,
+    });
+
+    if (res.success && Array.isArray(res.questions) && res.questions.length > 0) {
+      return {
+        success: true,
+        questions: normalizeQuestionVisuals(res.questions),
+        resolvedLessonTitle: res.resolvedLessonTitle || params.lessonTitle.trim().toUpperCase(),
+        totalPages: res.totalPages,
+        extractedImageCount: res.extractedImageCount || 0,
+      };
+    }
+
+    const analysis = analyzeGeminiError(res.message || 'Không thể trích xuất bộ câu hỏi từ PDF');
+    return {
+      success: false,
+      isQuotaError: Boolean(res.isQuotaError || analysis.isQuotaError),
+      isAuthError: Boolean(res.isAuthError || analysis.isAuthError),
+      message:
+        res.isQuotaError || res.isAuthError || analysis.isQuotaError || analysis.isAuthError
+          ? analysis.formattedMessage
+          : res.message || analysis.formattedMessage,
+    };
+  } catch (err: any) {
+    const analysis = analyzeGeminiError(err);
+    return {
+      success: false,
+      isQuotaError: analysis.isQuotaError,
+      isAuthError: analysis.isAuthError,
+      message: analysis.formattedMessage,
+    };
+  }
 }
 
 export async function extractQuizWithGemini(params: {

@@ -2,7 +2,7 @@ export type SubjectType = string;
 
 export type GameMode = 'team' | 'individual';
 
-export type VisualDisplayMode = 'question_image' | 'options_image' | 'text_only';
+export type VisualDisplayMode = 'question_image' | 'options_image' | 'both_images' | 'text_only';
 
 export interface Question {
   id: string;
@@ -11,6 +11,12 @@ export interface Question {
   correctIndex: number;
   explanation: string;
   /**
+   * Nguồn tạo câu hỏi:
+   * - 'ai': Tạo bởi AI Gemini từ nội dung bài học / sách giáo khoa
+   * - 'pdf_import': Nhập trực tiếp từ file PDF bộ câu hỏi trắc nghiệm của giáo viên
+   */
+  sourceType?: 'ai' | 'pdf_import';
+  /**
    * Phân loại mức độ câu hỏi:
    * - 'co_ban': Câu hỏi nhận biết, thông hiểu kiến thức bài học
    * - 'nang_cao': Câu hỏi vận dụng, nâng cao, xử lý tình huống thực tiễn (từ 1 đến 3 câu trong mỗi bộ đề)
@@ -18,10 +24,11 @@ export interface Question {
   difficulty?: 'co_ban' | 'nang_cao';
   isAdvanced?: boolean;
   /**
-   * Nguyên tắc bắt buộc:
+   * Chế độ hiển thị hình ảnh:
    * - 'question_image': Câu hỏi hiển thị hình ảnh minh họa -> 4 đáp án A, B, C, D chỉ hiển thị VĂN BẢN.
-   * - 'options_image': 4 đáp án A, B, C, D là các hình ảnh đồng nhất -> Câu hỏi chỉ hiển thị VĂN BẢN.
-   * - 'text_only': Câu hỏi lý thuyết thuần văn bản (không ép hiển thị hình ảnh sai nội dung).
+   * - 'options_image': 4 đáp án A, B, C, D có hình ảnh -> Câu hỏi chỉ hiển thị VĂN BẢN.
+   * - 'both_images': Cả câu hỏi và đáp án đều có hình ảnh thực tế (trích xuất từ file PDF bộ câu hỏi của giáo viên).
+   * - 'text_only': Câu hỏi lý thuyết thuần văn bản.
    */
   visualDisplayMode?: VisualDisplayMode;
   visualType?:
@@ -45,12 +52,16 @@ export interface Question {
   visualData?: string;
   visualKey?: string;
   questionSvg?: string;
+  /** Hình ảnh thực tế trích xuất chính xác từ file PDF câu hỏi của giáo viên (data:image/jpeg;base64,...) */
+  questionImageUrl?: string;
   /**
    * Hình ảnh minh họa cho 4 đáp án A, B, C, D (chỉ hiển thị khi visualDisplayMode === 'options_image').
    * Khi một đáp án có hình ảnh thì TẤT CẢ 4 đáp án đều phải có hình ảnh để đảm bảo sự đồng nhất, và khi đó câu hỏi là văn bản.
    */
   optionVisuals?: string[];
   optionSvgs?: string[];
+  /** Mảng 4 hình ảnh thực tế trích xuất chính xác từ file PDF cho từng đáp án A, B, C, D (null nếu đáp án đó không có hình) */
+  optionImageUrls?: (string | null)[];
   points?: number;
 }
 

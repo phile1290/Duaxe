@@ -171,18 +171,79 @@ function inferServerVisualKeyFromContext(text: string): string {
   return '';
 }
 
+function isSafeRasterImageDataUrlServer(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.length <= 2_500_000 &&
+    /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)
+  );
+}
+
 function sanitizeQuestionsArrayServer(questions: any[]): any[] {
   if (!Array.isArray(questions)) return [];
   return questions.map((q) => {
     if (!q || typeof q !== 'object') return q;
     const rawOptions = Array.isArray(q.options)
-      ? q.options.map((opt: any) => stripOptionPrefixServer(String(opt || '')))
+      ? q.options.map((opt: any) => stripOptionPrefixServer(String(opt ?? '')))
       : [];
     const correctIdx =
       typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
         ? q.correctIndex
         : 0;
     const explanation = String(q.explanation || '').normalize('NFC').trim();
+
+    // Bảo toàn nguyên vẹn câu hỏi & hình ảnh thực tế được trích xuất từ file PDF bộ câu hỏi của giáo viên
+    const safeQuestionImageUrl = isSafeRasterImageDataUrlServer(q.questionImageUrl)
+      ? q.questionImageUrl.trim()
+      : undefined;
+    const safeOptionImageUrls: (string | null)[] | undefined = Array.isArray(q.optionImageUrls)
+      ? [0, 1, 2, 3].map((idx) => {
+          const candidate = q.optionImageUrls[idx];
+          return isSafeRasterImageDataUrlServer(candidate) ? candidate.trim() : null;
+        })
+      : undefined;
+    const hasRealOptionImages = Boolean(safeOptionImageUrls?.some(Boolean));
+    const isPdfImport =
+      q.sourceType === 'pdf_import' || Boolean(safeQuestionImageUrl) || hasRealOptionImages;
+
+    if (isPdfImport) {
+      const preservedQuestion = repairTruncatedVietnameseTextServer(
+        String(q.question || '')
+          .normalize('NFC')
+          .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)\-]\s+/i, '')
+          .trim()
+      );
+      const exactMode =
+        safeQuestionImageUrl && hasRealOptionImages
+          ? 'both_images'
+          : safeQuestionImageUrl
+          ? 'question_image'
+          : hasRealOptionImages
+          ? 'options_image'
+          : 'text_only';
+
+      return {
+        ...q,
+        sourceType: 'pdf_import',
+        question: preservedQuestion || String(q.question || '').trim(),
+        options:
+          rawOptions.length === 4
+            ? rawOptions
+            : [0, 1, 2, 3].map((idx) => rawOptions[idx] ?? ''),
+        correctIndex: correctIdx,
+        explanation,
+        visualDisplayMode: exactMode,
+        questionImageUrl: safeQuestionImageUrl,
+        optionImageUrls: hasRealOptionImages ? safeOptionImageUrls : undefined,
+        visualKey: '',
+        visualData: '',
+        questionSvg: '',
+        optionVisuals: [],
+        optionSvgs: [],
+      };
+    }
+
     const cleanedQuestion = sanitizePedagogicalQuestionStemServer(
       String(q.question || ''),
       rawOptions,
@@ -781,6 +842,7 @@ async function startServer() {
         questionCount = 5,
         content = '',
         extractedPdfText = '',
+        answerKeyContext = '',
         pdfPageImages = [],
         pdfBase64 = null,
         totalPages = 0,
@@ -1056,6 +1118,198 @@ ${
           return res.status(200).json({
             success: true,
             data: parsedSummary,
+          });
+        }
+      }
+
+      // ACTION: TRÍCH XUẤT CHÍNH XÁC 100% BỘ CÂU HỎI TRẮC NGHIỆM & TỌA ĐỘ HÌNH ẢNH (CẢ CÂU HỎI VÀ ĐÁP ÁN) TỪ FILE PDF CỦA GIÁO VIÊN
+      if (action === 'parse-teacher-quiz-pdf') {
+        if (!Array.isArray(pdfPageImages) || pdfPageImages.length === 0) {
+          return res.status(200).json({
+            success: false,
+            message: 'Không nhận được trang hình ảnh từ file PDF bộ câu hỏi. Vui lòng chọn lại file PDF hợp lệ!',
+          });
+        }
+
+        const safePages = pdfPageImages.slice(0, 8);
+        const quizParseParts: any[] = [];
+        for (const pageImg of safePages) {
+          if (pageImg && typeof pageImg.data === 'string' && pageImg.data.length > 100) {
+            quizParseParts.push({
+              text: `TRANG PDF SỐ ${Number(pageImg.pageNumber) || 1} (Kích thước chuẩn hóa tọa độ 0..1000 theo chiều cao [ymin..ymax] và chiều rộng [xmin..xmax]):`,
+            });
+            quizParseParts.push({
+              inlineData: {
+                mimeType: pageImg.mimeType || 'image/jpeg',
+                data: pageImg.data,
+              },
+            });
+          }
+        }
+
+        if (quizParseParts.length === 0) {
+          return res.status(200).json({
+            success: false,
+            message: 'Các trang PDF không chứa dữ liệu ảnh hợp lệ.',
+          });
+        }
+
+        const parseSystemInstruction = `Bạn là Hệ thống Số hóa Đề Trắc Nghiệm Giáo dục có độ chính xác tuyệt đối 100% (OCR + Định vị hình ảnh minh họa).
+Nhiệm vụ của bạn là đọc kỹ TỪNG TRANG file PDF bộ câu hỏi trắc nghiệm do giáo viên tải lên để trích xuất NGUYÊN VĂN toàn bộ câu hỏi, 4 đáp án A/B/C/D, đáp án đúng, giải thích, VÀ xác định CHÍNH XÁC TỌA ĐỘ HÌNH ẢNH MINH HỌA đi kèm (kể cả hình ảnh nằm trong phần CÂU HỎI cũng như hình ảnh nằm trong từng phần ĐÁP ÁN A, B, C, D).
+
+QUY TẮC BẮT BUỘC TUYỆT ĐỐI:
+1. TRÍCH XUẤT NGUYÊN VĂN — TUYỆT ĐỐI KHÔNG BỊA ĐẶT HOẶC TỰ NGHĨ THÊM CÂU HỎI:
+   - Đọc đầy đủ 100% các câu hỏi trắc nghiệm có xuất hiện trong các trang PDF đính kèm theo đúng thứ tự từ trên xuống dưới.
+   - Giữ nguyên chính tả tiếng Việt (đầy đủ dấu thanh, không mất ký tự đầu như "màn hình", "bàn phím", "phần mềm"...) và thuật ngữ tiếng Anh (Google Maps, Microsoft Word, PowerPoint, Scratch...).
+   - Bỏ phần đánh số thứ tự đầu câu (VD: "Câu 1:", "Câu 2.") khỏi trường "question".
+   - Nếu câu hỏi có ghi nhãn "[Nâng cao]" / "(Nâng cao)" / "Vận dụng cao" -> đặt "isAdvanced": true; ngược lại đặt "isAdvanced": false.
+
+2. TRÍCH XUẤT CHÍNH XÁC 4 ĐÁP ÁN A, B, C, D ("options"):
+   - Mảng "options" phải luôn có đúng 4 phần tử theo thứ tự [A, B, C, D].
+   - CHỈ ghi nội dung đáp án, TUYỆT ĐỐI KHÔNG ghi kèm chữ cái "A.", "B.", "C.", "D." hay "(A)" ở đầu chuỗi.
+   - Nếu một đáp án trong PDF CHỈ CÓ HÌNH ẢNH (không có chữ mô tả kèm theo) -> để chuỗi rỗng "" cho phần tử đó (TUYỆT ĐỐI KHÔNG tự bịa chữ sai lệch). Nếu có cả hình ảnh và chú thích chữ -> giữ nguyên phần chú thích chữ sạch đẹp.
+
+3. XÁC ĐỊNH CHÍNH XÁC ĐÁP ÁN ĐÚNG ("correctIndex": 0=A, 1=B, 2=C, 3=D):
+   - Ưu tiên đọc từ các dấu hiệu trong file PDF: dòng "Đáp án đúng: X", "Đáp án: X", bảng đáp án ở cuối tài liệu, dấu sao (*), dấu tích (✓), chữ in đậm/gạch chân/tô đỏ/tô màu xanh lá.
+   - Nếu có phần "Giải thích:" đi kèm câu hỏi trong PDF -> trích xuất nguyên văn. Nếu không có -> viết 1 câu giải thích ngắn gọn, chuẩn xác kiến thức để khen ngợi/giải thích cho học sinh sau khi trả lời.
+
+4. ĐỊNH VỊ CHÍNH XÁC TUYỆT ĐỐI TỌA ĐỘ HÌNH ẢNH ("questionImage" & "optionImages") THEO HỆ TỌA ĐỘ CHUẨN HÓA [0..1000]:
+   - Mỗi trang PDF có tọa độ y từ 0 (mép trên cùng trang) đến 1000 (mép dưới cùng trang), x từ 0 (mép trái cùng trang) đến 1000 (mép phải cùng trang).
+   - "questionImage":
+     + Nếu câu hỏi có hình ảnh/biểu đồ/sơ đồ/ảnh chụp/hình vẽ minh họa thuộc phần CÂU HỎI -> đặt "hasImage": true, "pageNumber" là đúng số trang PDF chứa hình đó, và xác định khung [ymin, xmin, ymax, xmax] BAO KHÍT LẤY TRỌN VẸN PHẦN HÌNH ẢNH MINH HỌA ĐÓ (bao trọn khung hình minh họa, không cắt mất chi tiết hình, không lấy dính dòng chữ câu hỏi phía trên hay các đáp án A/B/C/D phía dưới).
+     + Nếu câu hỏi KHÔNG có hình ảnh ở phần câu hỏi -> đặt "hasImage": false, ymin=0, xmin=0, ymax=0, xmax=0.
+   - "optionImages" (luôn gồm đúng 4 phần tử tương ứng đáp án A, B, C, D):
+     + Với mỗi đáp án i (0=A, 1=B, 2=C, 3=D): Nếu đáp án đó có hình ảnh/biểu tượng/hình vẽ minh họa riêng đi kèm -> đặt "hasImage": true, "pageNumber" là số trang chứa hình đó, và xác định khung [ymin, xmin, ymax, xmax] BAO KHÍT LẤY TRỌN VẸN PHẦN HÌNH ẢNH CỦA RIÊNG ĐÁP ÁN ĐÓ (loại bỏ ký hiệu nhãn A./B./C./D. ở mép nếu tách biệt được, tuyệt đối không cắt lấn sang đáp án bên cạnh!).
+     + Nếu đáp án đó chỉ có văn bản (không có hình ảnh) -> đặt "hasImage": false, ymin=0, xmin=0, ymax=0, xmax=0.
+   - LƯU Ý QUAN TRỌNG: Một câu hỏi có thể chỉ có hình ở câu hỏi, hoặc chỉ có hình ở 4 đáp án, HOẶC CÓ HÌNH Ở CẢ PHẦN CÂU HỎI LẪN PHẦN ĐÁP ÁN — hãy phản ánh trung thực 100% đúng như trong file PDF giáo viên tải lên!`;
+
+        const parsePromptText = `Hãy phân tích và trích xuất đầy đủ 100% các câu hỏi trắc nghiệm, đáp án và tọa độ hình ảnh (cả phần câu hỏi lẫn phần đáp án) từ các trang PDF đính kèm:
+- Tên bài học người dùng nhập: "${lessonTitle}"
+- Môn học: ${subject} (Khối ${detectedGrade})
+${
+  extractedPdfText
+    ? `\n=== LỚP VĂN BẢN TRÍCH XUẤT TỪ CÁC TRANG PDF NÀY (DÙNG ĐỂ ĐẢM BẢO 100% CHÍNH TẢ TIẾNG VIỆT & TIẾNG ANH) ===\n${extractedPdfText}\n========================================================================\n`
+    : ''
+}${
+  answerKeyContext
+    ? `\n=== BẢNG ĐÁP ÁN THAM CHIẾU TỪ CUỐI TÀI LIỆU PDF ===\n${answerKeyContext}\n=====================================================\n`
+    : ''
+}
+Trả về JSON theo đúng lược đồ yêu cầu:
+- "lessonTitle": Tên bài học trích xuất từ tiêu đề đề bài trong PDF (viết IN HOA), nếu PDF không ghi rõ thì giữ "${String(lessonTitle || '').toUpperCase()}".
+- "questions": Danh sách đầy đủ các câu hỏi trắc nghiệm có trong các trang này kèm tọa độ hình ảnh chính xác.`;
+
+        quizParseParts.push({ text: parsePromptText });
+
+        const boxSchema = {
+          type: Type.OBJECT,
+          properties: {
+            hasImage: { type: Type.BOOLEAN },
+            pageNumber: { type: Type.INTEGER },
+            ymin: { type: Type.INTEGER },
+            xmin: { type: Type.INTEGER },
+            ymax: { type: Type.INTEGER },
+            xmax: { type: Type.INTEGER },
+          },
+          required: ['hasImage', 'pageNumber', 'ymin', 'xmin', 'ymax', 'xmax'],
+        };
+
+        const parseQuizSchema = {
+          type: Type.OBJECT,
+          properties: {
+            lessonTitle: { type: Type.STRING },
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  questionNumber: { type: Type.INTEGER },
+                  question: { type: Type.STRING },
+                  options: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  correctIndex: { type: Type.INTEGER },
+                  explanation: { type: Type.STRING },
+                  isAdvanced: { type: Type.BOOLEAN },
+                  questionImage: boxSchema,
+                  optionImages: {
+                    type: Type.ARRAY,
+                    items: boxSchema,
+                  },
+                },
+                required: [
+                  'questionNumber',
+                  'question',
+                  'options',
+                  'correctIndex',
+                  'explanation',
+                  'isAdvanced',
+                  'questionImage',
+                  'optionImages',
+                ],
+              },
+            },
+          },
+          required: ['lessonTitle', 'questions'],
+        };
+
+        for (const modelName of STABLE_GEMINI_MODELS) {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: { parts: quizParseParts },
+            config: {
+              systemInstruction: parseSystemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: parseQuizSchema,
+            },
+          });
+
+          const parsedResult = JSON.parse(response.text || '{}');
+          const rawQuestions = Array.isArray(parsedResult?.questions) ? parsedResult.questions : [];
+          const cleanedParsedQuestions = rawQuestions.map((q: any, qIdx: number) => {
+            const rawOpts = Array.isArray(q?.options) ? q.options : [];
+            const opts4 = [0, 1, 2, 3].map((i) => stripOptionPrefixServer(String(rawOpts[i] ?? '')));
+            const validCorrect =
+              typeof q?.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
+                ? q.correctIndex
+                : 0;
+            return {
+              questionNumber: Number(q?.questionNumber) || qIdx + 1,
+              question: repairTruncatedVietnameseTextServer(
+                String(q?.question || '')
+                  .normalize('NFC')
+                  .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)\-]\s+/i, '')
+                  .trim()
+              ),
+              options: opts4,
+              correctIndex: validCorrect,
+              explanation: repairTruncatedVietnameseTextServer(
+                String(q?.explanation || 'Chúc mừng em đã chọn đúng đáp án chính xác!').trim()
+              ),
+              isAdvanced: Boolean(q?.isAdvanced),
+              questionImage: q?.questionImage || {
+                hasImage: false,
+                pageNumber: 0,
+                ymin: 0,
+                xmin: 0,
+                ymax: 0,
+                xmax: 0,
+              },
+              optionImages: Array.isArray(q?.optionImages) ? q.optionImages.slice(0, 4) : [],
+            };
+          });
+
+          return res.status(200).json({
+            success: true,
+            data: {
+              lessonTitle: repairTruncatedVietnameseTextServer(
+                String(parsedResult?.lessonTitle || lessonTitle || '')
+                  .trim()
+                  .toUpperCase()
+              ),
+              questions: cleanedParsedQuestions,
+            },
           });
         }
       }

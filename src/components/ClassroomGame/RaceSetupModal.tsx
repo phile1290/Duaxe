@@ -4,11 +4,16 @@ import { useGameStore } from '../../store/gameStore';
 import { sound } from '../../services/soundService';
 import {
   extractQuizWithGemini,
+  importTeacherQuizFromPdf,
   getStoredApiKey,
   normalizeQuestionVisuals,
   stripOptionPrefix,
   summarizeLessonWithGemini,
 } from '../../services/geminiClientService';
+import {
+  downloadSampleQuizPdfTemplate,
+  downloadSampleQuizWordTemplate,
+} from '../../services/quizTemplateService';
 import {
   ALLOWED_SUBJECTS,
   getSavedClassesFromLocalStorage,
@@ -67,6 +72,9 @@ import {
   Pause,
   Play,
   Maximize2,
+  Download,
+  FileCheck2,
+  Image as ImageIcon,
 } from 'lucide-react';
 
 interface RaceSetupModalProps {
@@ -135,7 +143,15 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
   const [lessonTitle, setLessonTitle] = useState<string>('');
   const [subject, setSubject] = useState<string>(ALLOWED_SUBJECTS[0]);
 
-  // Tải lên file PDF sách giáo khoa & Số lượng câu hỏi
+  // Chế độ tạo bộ câu hỏi: Nhập trực tiếp file PDF bộ câu hỏi của giáo viên HOẶC Tạo bằng AI từ Sách Giáo Khoa
+  const [quizCreationMode, setQuizCreationMode] = useState<'teacher_pdf' | 'ai_textbook'>('teacher_pdf');
+
+  // Tải lên file PDF BỘ CÂU HỎI TRẮC NGHIỆM của giáo viên (kèm hình ảnh minh họa ở cả câu hỏi lẫn đáp án)
+  const [teacherQuizPdfFileName, setTeacherQuizPdfFileName] = useState<string | null>(null);
+  const [teacherQuizPdfFileSize, setTeacherQuizPdfFileSize] = useState<string | null>(null);
+  const [teacherQuizPdfBase64, setTeacherQuizPdfBase64] = useState<string | null>(null);
+
+  // Tải lên file PDF sách giáo khoa & Số lượng câu hỏi (dùng cho AI tạo câu hỏi & Tóm tắt bài học)
   const [pdfFileName, setPdfFileName] = useState<string | null>(null);
   const [pdfFileSize, setPdfFileSize] = useState<string | null>(null);
   const [pdfBase64, setPdfBase64] = useState<string | null>(null);
@@ -150,6 +166,11 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
   // Preview before launching game
   const [previewQuestions, setPreviewQuestions] = useState<Question[] | null>(null);
   const [pendingConfig, setPendingConfig] = useState<RaceSetupConfig | null>(null);
+  const [previewMeta, setPreviewMeta] = useState<{
+    source: 'pdf_import' | 'ai';
+    extractedImageCount?: number;
+    totalPages?: number;
+  } | null>(null);
 
   // Tóm tắt nội dung bài học (Đặt ngay phía trên nút Bắt đầu trò chơi)
   const [lessonSummary, setLessonSummary] = useState<LessonSummaryData | null>(null);
@@ -834,7 +855,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     showToast(`Đã xóa lớp học thành công!`, 'info');
   };
 
-  // Handle PDF upload
+  // Handle Textbook PDF upload (for AI Quiz Generation & Lesson Summary)
   const handlePdfUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -843,7 +864,6 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     const sizeKB = (file.size / 1024).toFixed(1);
     const sizeStr = file.size > 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(2)} MB` : `${sizeKB} KB`;
     setPdfFileSize(sizeStr);
-    // Khi người dùng chủ động tải file PDF sách giáo khoa lên, mặc định chuyển sang chế độ tạo câu hỏi mới từ file PDF này
     setUseSavedQuiz(false);
 
     const reader = new FileReader();
@@ -853,6 +873,66 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       setPdfBase64(cleanBase64);
     };
     reader.readAsDataURL(file);
+  };
+
+  // Handle Teacher's Ready-Made Quiz PDF upload (Exact text + exact cropped images from PDF)
+  const handleTeacherQuizPdfUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setTeacherQuizPdfFileName(file.name);
+    const sizeKB = (file.size / 1024).toFixed(1);
+    const sizeStr = file.size > 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(2)} MB` : `${sizeKB} KB`;
+    setTeacherQuizPdfFileSize(sizeStr);
+    setQuizCreationMode('teacher_pdf');
+    setUseSavedQuiz(false);
+    setApiErrorBanner(null);
+
+    if (!lessonTitle.trim()) {
+      const cleanFileTitle = file.name
+        .replace(/\.pdf$/i, '')
+        .replace(/[_-]+/g, ' ')
+        .trim();
+      if (cleanFileTitle) {
+        setLessonTitle(cleanFileTitle.toUpperCase());
+      }
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result as string;
+      const cleanBase64 = result.split(',')[1] || result;
+      setTeacherQuizPdfBase64(cleanBase64);
+      showToast(
+        `Đã tải file PDF bộ câu hỏi "${file.name}" (${sizeStr}). Bấm nút phía dưới để trích xuất toàn bộ câu hỏi và hình ảnh!`,
+        'success'
+      );
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleDownloadSamplePdf = () => {
+    try {
+      downloadSampleQuizPdfTemplate();
+      showToast(
+        'Đã tải xuống file PDF mẫu có sẵn hình ảnh minh họa (ở cả câu hỏi lẫn 4 đáp án). Bạn có thể xem mẫu hoặc tải lên lại ngay để kiểm thử!',
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Không thể tạo file PDF mẫu!', 'error');
+    }
+  };
+
+  const handleDownloadSampleWord = () => {
+    try {
+      downloadSampleQuizWordTemplate();
+      showToast(
+        'Đã tải xuống file Word (.doc) mẫu có nhúng sẵn hình ảnh! Mở bằng Word để thay câu hỏi & dán ảnh của bạn, sau đó Lưu dưới dạng PDF rồi tải lên ứng dụng.',
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Không thể tạo file Word mẫu!', 'error');
+    }
   };
 
   // Parse list of students from text
@@ -908,13 +988,29 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     showToast('Đã tự động chia đều học sinh từ Ô 2 vào các nhóm!', 'success');
   };
 
-  // Form submit: Extract questions or use saved quiz
+  // Form submit: Use saved quiz, Import Teacher's Quiz PDF, or Extract AI questions from Textbook
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    // Validate Ô 4: Tên bài học
-    if (!lessonTitle.trim()) {
-      showToast('Vui lòng nhập tên bài học ở Ô 4 (chỉ cần nhập "bài 1" hoặc "bài 2"...)!', 'error');
+    const isImportingTeacherPdf =
+      !(detectedSavedQuiz && useSavedQuiz) && quizCreationMode === 'teacher_pdf';
+
+    // Validate Ô 4: Tên bài học (nếu nhập PDF bộ câu hỏi mà chưa gõ tên bài, sẽ tự lấy từ tên file / tiêu đề PDF)
+    const fallbackFileLessonTitle = teacherQuizPdfFileName
+      ? teacherQuizPdfFileName.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim()
+      : '';
+    const effectiveRawLessonInput = (lessonTitle.trim() || (isImportingTeacherPdf ? fallbackFileLessonTitle : '')).trim();
+
+    if (!effectiveRawLessonInput) {
+      showToast('Vui lòng nhập tên bài học ở Ô 4 (ví dụ: "Bài 1" hoặc "Bài 2"...)!', 'error');
+      return;
+    }
+
+    if (isImportingTeacherPdf && !teacherQuizPdfBase64) {
+      showToast(
+        'Vui lòng chọn tệp PDF bộ câu hỏi trắc nghiệm từ máy (hoặc bấm tải file mẫu về để hoàn thiện và tải lên lại)!',
+        'error'
+      );
       return;
     }
 
@@ -942,7 +1038,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     // Ensure class is saved to persistence
     const effectiveClassId = currentClassId && currentClassId !== '__new__' ? currentClassId : `class-${Date.now()}`;
     const cleanClassName = classNameInput.trim() || 'Lớp học';
-    const rawLessonInput = lessonTitle.trim();
+    const rawLessonInput = effectiveRawLessonInput;
     const upperLessonInput = rawLessonInput.toUpperCase();
     const activeGrp = savedGradeGroups.find((g) => g.gradeId === currentGradeGroupId);
 
@@ -972,12 +1068,12 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       questionCount,
       studentsText,
       teamsConfig: currentTeams,
-      pdfFileName: pdfFileName || undefined,
-      pdfBase64,
+      pdfFileName: (isImportingTeacherPdf ? teacherQuizPdfFileName : pdfFileName) || undefined,
+      pdfBase64: isImportingTeacherPdf ? teacherQuizPdfBase64 : pdfBase64,
       lessonSummary: lessonSummary || detectedSavedSummary || detectedSavedQuiz?.lessonSummary || undefined,
     };
 
-    // Case 1: Use previously saved questions for this lesson (normalized to obey strict visual rules)!
+    // Case 1: Use previously saved questions for this lesson (preserving imported PDF images too!)
     if (detectedSavedQuiz && useSavedQuiz && detectedSavedQuiz.questions.length > 0) {
       sound.stopSpeech();
       setIsSpeakingSummary(false);
@@ -985,10 +1081,76 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
       return;
     }
 
-    // Case 2: Extract new questions with Gemini AI / PDF covering 100% of lesson content with visual illustrations
     setIsLoading(true);
+    setApiErrorBanner(null);
     const detectedGradeNum =
       extractGradeFromClass(activeGrp?.gradeName || cleanClassName) || 4;
+
+    // Case 2: Nhập trực tiếp bộ câu hỏi & hình ảnh thực tế từ FILE PDF CÂU HỎI của giáo viên
+    if (quizCreationMode === 'teacher_pdf' && teacherQuizPdfBase64) {
+      setStatusMessage(
+        `Đang đọc file PDF "${teacherQuizPdfFileName || 'Bộ câu hỏi'}" để trích xuất nguyên văn câu hỏi, đáp án và cắt chính xác hình ảnh minh họa...`
+      );
+      try {
+        const res = await importTeacherQuizFromPdf({
+          pdfBase64: teacherQuizPdfBase64,
+          lessonTitle: rawLessonInput,
+          subject,
+          grade: detectedGradeNum,
+          className: cleanClassName,
+          onStatusUpdate: (msg) => setStatusMessage(msg),
+        });
+
+        if (res.success && res.questions && res.questions.length > 0) {
+          const resolvedUpperTitle = (res.resolvedLessonTitle || upperLessonInput)
+            .trim()
+            .toUpperCase();
+          const finalQuestions = normalizeQuestionVisuals(res.questions);
+
+          setLessonTitle(resolvedUpperTitle);
+          setPreviewQuestions(finalQuestions);
+          setPreviewMeta({
+            source: 'pdf_import',
+            extractedImageCount: res.extractedImageCount || 0,
+            totalPages: res.totalPages,
+          });
+          setPendingConfig({
+            ...setupConfig,
+            grade: detectedGradeNum,
+            questionCount: finalQuestions.length,
+            lessonTitle: resolvedUpperTitle,
+            lessonSummary: lessonSummary || undefined,
+          });
+          showToast(
+            `Đã trích xuất thành công ${finalQuestions.length} câu hỏi và ${res.extractedImageCount || 0} hình ảnh minh họa từ file PDF!`,
+            'success'
+          );
+        } else {
+          if (res.isQuotaError || res.isAuthError) {
+            setApiErrorBanner({
+              isQuotaError: Boolean(res.isQuotaError),
+              message: res.message || 'Vui lòng kiểm tra khóa API Gemini!',
+            });
+          }
+          showToast(
+            res.message ||
+              'Không thể trích xuất bộ câu hỏi từ file PDF. Vui lòng kiểm tra lại định dạng PDF hoặc tải file mẫu chuẩn!',
+            'error'
+          );
+        }
+      } catch (err: any) {
+        console.error(err);
+        showToast(
+          err?.message || 'Lỗi khi trích xuất bộ câu hỏi từ file PDF của giáo viên!',
+          'error'
+        );
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
+
+    // Case 3: Extract new questions with Gemini AI from Textbook PDF / Lesson title
     setStatusMessage(
       `AI Gemini (gemini-3-flash-preview) đang đọc kỹ nội dung "${upperLessonInput}" (Môn ${subject} - Khối ${detectedGradeNum}) và biên soạn ${questionCount} câu hỏi mới...`
     );
@@ -1013,6 +1175,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
 
         setLessonTitle(resolvedUpperTitle);
         setPreviewQuestions(finalQuestions);
+        setPreviewMeta({ source: 'ai' });
         setPendingConfig({
           ...setupConfig,
           grade: detectedGradeNum,
@@ -1020,6 +1183,12 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
           lessonSummary: lessonSummary || undefined,
         });
       } else {
+        if (res.isQuotaError || res.isAuthError) {
+          setApiErrorBanner({
+            isQuotaError: Boolean(res.isQuotaError),
+            message: res.message || 'Vui lòng kiểm tra khóa API Gemini!',
+          });
+        }
         showToast(
           res.message ||
             'Chưa thể tạo câu hỏi từ Gemini AI. Vui lòng bấm "Cài Đặt API Key" (biểu tượng bánh răng) để kiểm tra khóa API!',
@@ -1427,19 +1596,33 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
             </div>
           )}
 
-          {/* If previewing generated questions to evaluate & save */}
+          {/* If previewing extracted / generated questions to evaluate & save */}
           {previewQuestions && pendingConfig ? (
             <div className="flex-1 overflow-y-auto py-3 space-y-3 pr-1 text-left">
               <div className="bg-indigo-950/80 border-2 border-amber-400/70 p-3.5 rounded-2xl space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-black text-emerald-300 uppercase flex items-center gap-1.5">
-                    <Sparkles className="w-4 h-4 text-amber-400" />
-                    ĐÃ TẠO BỘ {previewQuestions.length} CÂU HỎI ({pendingConfig.subject}):
+                    {previewMeta?.source === 'pdf_import' ? (
+                      <FileCheck2 className="w-4 h-4 text-emerald-400" />
+                    ) : (
+                      <Sparkles className="w-4 h-4 text-amber-400" />
+                    )}
+                    {previewMeta?.source === 'pdf_import'
+                      ? `ĐÃ ĐỌC ${previewQuestions.length} CÂU HỎI TỪ FILE PDF GIÁO VIÊN (${pendingConfig.subject}):`
+                      : `ĐÃ TẠO BỘ ${previewQuestions.length} CÂU HỎI (${pendingConfig.subject}):`}
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="bg-purple-600/90 border border-purple-300/60 text-white px-2 py-0.5 rounded-lg font-black">
-                      🌟 {previewQuestions.filter((q) => q.isAdvanced || q.difficulty === 'nang_cao').length} câu nâng cao
-                    </span>
+                    {previewMeta?.source === 'pdf_import' && (
+                      <span className="bg-emerald-600/90 border border-emerald-300/60 text-white px-2 py-0.5 rounded-lg font-black flex items-center gap-1">
+                        <ImageIcon className="w-3 h-3" />
+                        <span>{previewMeta.extractedImageCount || 0} hình ảnh trích xuất</span>
+                      </span>
+                    )}
+                    {previewQuestions.some((q) => q.isAdvanced || q.difficulty === 'nang_cao') && (
+                      <span className="bg-purple-600/90 border border-purple-300/60 text-white px-2 py-0.5 rounded-lg font-black">
+                        🌟 {previewQuestions.filter((q) => q.isAdvanced || q.difficulty === 'nang_cao').length} câu nâng cao
+                      </span>
+                    )}
                     <span className="text-slate-300">
                       {activeGradeGroupObj ? (
                         <>
@@ -1460,15 +1643,28 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                     {pendingConfig.lessonTitle.toUpperCase()}
                   </div>
                 </div>
+
+                {previewMeta?.source === 'pdf_import' && (
+                  <div className="text-[11px] text-emerald-200/90 font-semibold">
+                    💡 Mẹo kiểm tra nhanh: Thầy/Cô có thể bấm trực tiếp vào một đáp án A/B/C/D bên dưới nếu muốn đổi đáp án đúng trước khi Lưu & Bắt đầu!
+                  </div>
+                )}
               </div>
 
-              {/* Questions list with strict mutual exclusivity: Question Image -> Text Options; Options Image -> Text Question */}
+              {/* Questions list supporting question image, option images, AND both_images from Teacher PDF */}
               <div className="space-y-3 max-h-[45vh] overflow-y-auto pr-1">
                 {previewQuestions.map((q, idx) => {
                   const qMode = resolveVisualDisplayMode(q);
-                  const showQImg = qMode === 'question_image';
-                  const uniformOpts = qMode === 'options_image' ? getUniformOptionVisuals(q) : null;
+                  const showQImg = qMode === 'question_image' || qMode === 'both_images';
+                  const uniformOpts =
+                    qMode === 'options_image' || qMode === 'both_images'
+                      ? getUniformOptionVisuals(q)
+                      : null;
                   const isAdv = Boolean(q.isAdvanced || q.difficulty === 'nang_cao');
+                  const isPdfQ = q.sourceType === 'pdf_import';
+                  const spokenPreviewOpts = q.options.map((o, oIdx) =>
+                    stripOptionPrefix(o) || `Hình ${String.fromCharCode(65 + oIdx)}`
+                  );
                   return (
                     <div
                       key={q.id || idx}
@@ -1489,11 +1685,11 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <button
                             type="button"
                             onClick={() =>
-                              sound.speakQuestionAndOptions(idx + 1, q.question, q.options)
+                              sound.speakQuestionAndOptions(idx + 1, q.question, spokenPreviewOpts)
                             }
                             title="Nghe máy đọc câu hỏi và 4 đáp án"
                             className="px-2 py-0.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-black flex items-center gap-1 cursor-pointer shadow"
@@ -1502,12 +1698,28 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                             <span>Nghe đọc</span>
                           </button>
                           <span className="text-[10px] font-bold text-slate-300 bg-slate-900/90 border border-slate-700 px-2 py-0.5 rounded-md">
-                            {showQImg
+                            {qMode === 'both_images'
+                              ? '🖼️ Ảnh ở cả câu hỏi & đáp án'
+                              : showQImg
                               ? '🖼️ Minh họa trong câu hỏi'
                               : uniformOpts
                               ? '🖼️ Minh họa trong 4 đáp án'
-                              : '📝 Câu hỏi kiến thức'}
+                              : '📝 Câu hỏi văn bản'}
                           </span>
+                          {previewQuestions.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPreviewQuestions((prev) =>
+                                  prev ? prev.filter((_, rIdx) => rIdx !== idx) : prev
+                                );
+                              }}
+                              title="Xóa câu hỏi này khỏi bộ đề"
+                              className="p-1 rounded-md bg-rose-950/90 hover:bg-rose-800 text-rose-300 border border-rose-500/50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -1517,39 +1729,71 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
 
                       {showQImg && (
                         <div className="pl-2 sm:pl-6">
-                          <QuestionVisualIllustration question={q} index={idx + 1} compact />
+                          <QuestionVisualIllustration
+                            question={q}
+                            index={idx + 1}
+                            compact={Boolean(uniformOpts)}
+                          />
                         </div>
                       )}
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-2 sm:pl-6">
-                        {q.options.map((opt, optIdx) => (
-                          <div
-                            key={optIdx}
-                            className={`p-2 rounded-xl text-[11px] flex flex-col gap-1.5 ${
-                              optIdx === q.correctIndex
-                                ? 'bg-emerald-950/80 border border-emerald-500 text-emerald-200 font-bold'
-                                : 'bg-slate-900/60 text-slate-300 border border-slate-800'
-                            }`}
-                          >
-                            {uniformOpts && (
-                              <OptionVisualIllustration
-                                optionText={stripOptionPrefix(opt)}
-                                visualSpec={uniformOpts[optIdx]}
-                                optionSvg={q.optionSvgs?.[optIdx]}
-                                optionIndex={optIdx}
-                                visualType={q.visualType}
-                                questionText={q.question}
-                              />
-                            )}
-                            <div className="flex items-center gap-1.5">
-                              <span className="w-4 h-4 rounded-full bg-slate-800 text-[10px] flex items-center justify-center shrink-0">
-                                {String.fromCharCode(65 + optIdx)}
-                              </span>
-                              <span>{stripOptionPrefix(opt)}</span>
-                              {optIdx === q.correctIndex && <Check className="w-3.5 h-3.5 text-emerald-400 ml-auto shrink-0" />}
-                            </div>
-                          </div>
-                        ))}
+                        {q.options.map((opt, optIdx) => {
+                          const optImg = q.optionImageUrls?.[optIdx] || null;
+                          const strippedOpt = stripOptionPrefix(opt);
+                          const isCorrect = optIdx === q.correctIndex;
+                          return (
+                            <button
+                              key={optIdx}
+                              type="button"
+                              onClick={() => {
+                                setPreviewQuestions((prev) =>
+                                  prev
+                                    ? prev.map((item, qIdx) =>
+                                        qIdx === idx ? { ...item, correctIndex: optIdx } : item
+                                      )
+                                    : prev
+                                );
+                              }}
+                              title="Bấm vào đây để chọn làm đáp án đúng"
+                              className={`p-2 rounded-xl text-[11px] flex flex-col gap-1.5 text-left transition-all cursor-pointer ${
+                                isCorrect
+                                  ? 'bg-emerald-950/85 border-2 border-emerald-400 text-emerald-200 font-bold shadow'
+                                  : 'bg-slate-900/60 hover:bg-slate-900 text-slate-300 border border-slate-800 hover:border-slate-600'
+                              }`}
+                            >
+                              {uniformOpts && (
+                                <OptionVisualIllustration
+                                  optionText={strippedOpt}
+                                  visualSpec={uniformOpts[optIdx]}
+                                  optionSvg={q.optionSvgs?.[optIdx]}
+                                  optionImageUrl={optImg}
+                                  isPdfImport={isPdfQ}
+                                  optionIndex={optIdx}
+                                  visualType={q.visualType}
+                                  questionText={q.question}
+                                />
+                              )}
+                              <div className="flex items-center gap-1.5 w-full">
+                                <span
+                                  className={`w-5 h-5 rounded-full text-[10px] font-black flex items-center justify-center shrink-0 ${
+                                    isCorrect
+                                      ? 'bg-emerald-400 text-slate-950'
+                                      : 'bg-slate-800 text-slate-200'
+                                  }`}
+                                >
+                                  {String.fromCharCode(65 + optIdx)}
+                                </span>
+                                <span className="flex-1 break-words">
+                                  {strippedOpt || (optImg ? `Hình ${String.fromCharCode(65 + optIdx)}` : '')}
+                                </span>
+                                {isCorrect && (
+                                  <Check className="w-3.5 h-3.5 text-emerald-400 ml-auto shrink-0" />
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   );
@@ -1585,6 +1829,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                   onClick={() => {
                     setPreviewQuestions(null);
                     setPendingConfig(null);
+                    setPreviewMeta(null);
                   }}
                   className="py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 rounded-xl text-xs font-bold border border-slate-800 cursor-pointer"
                 >
@@ -2113,10 +2358,9 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                     </span>
                     <input
                       type="text"
-                      required
                       value={lessonTitle}
                       onChange={(e) => setLessonTitle(e.target.value)}
-                      placeholder='Nhập "bài 1", "bài 2" hoặc tên bài...'
+                      placeholder='Nhập "bài 1", "bài 2" hoặc tự nhận từ file PDF...'
                       className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-bold text-xs sm:text-sm focus:outline-none focus:border-amber-400 placeholder:text-slate-500"
                     />
                   </div>
@@ -2185,7 +2429,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                           checked={!useSavedQuiz}
                           onChange={() => setUseSavedQuiz(false)}
                         />
-                        <span>Tạo mới bằng AI Gemini / PDF</span>
+                        <span>Nhập file PDF bộ câu hỏi mới / Tạo bằng AI</span>
                       </label>
                     </div>
 
@@ -2194,8 +2438,11 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                         {detectedSavedQuiz.questions.map((q, idx) => {
                           const qMode = resolveVisualDisplayMode(q);
                           const uniformOpts =
-                            qMode === 'options_image' ? getUniformOptionVisuals(q) : null;
-                          const showQImg = qMode === 'question_image' && !uniformOpts;
+                            qMode === 'options_image' || qMode === 'both_images'
+                              ? getUniformOptionVisuals(q)
+                              : null;
+                          const showQImg = qMode === 'question_image' || qMode === 'both_images';
+                          const isPdfQ = q.sourceType === 'pdf_import';
                           return (
                             <div
                               key={idx}
@@ -2207,31 +2454,39 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                               {showQImg && (
                                 <QuestionVisualIllustration question={q} index={idx + 1} compact />
                               )}
-                              {!showQImg && uniformOpts && (
+                              {uniformOpts && (
                                 <div className="grid grid-cols-2 gap-1.5 pt-1">
-                                  {q.options.map((opt, oIdx) => (
-                                    <div
-                                      key={oIdx}
-                                      className="p-1.5 rounded-lg bg-slate-950/70 border border-slate-800 flex flex-col gap-1"
-                                    >
-                                      <OptionVisualIllustration
-                                        optionText={stripOptionPrefix(opt)}
-                                        visualSpec={uniformOpts[oIdx]}
-                                        optionSvg={q.optionSvgs?.[oIdx]}
-                                        optionIndex={oIdx}
-                                        visualType={q.visualType}
-                                        questionText={q.question}
-                                      />
-                                      <span className="text-[10px] font-bold text-slate-200">
-                                        {String.fromCharCode(65 + oIdx)}. {stripOptionPrefix(opt)}
-                                      </span>
-                                    </div>
-                                  ))}
+                                  {q.options.map((opt, oIdx) => {
+                                    const optImg = q.optionImageUrls?.[oIdx] || null;
+                                    const stripped = stripOptionPrefix(opt);
+                                    return (
+                                      <div
+                                        key={oIdx}
+                                        className="p-1.5 rounded-lg bg-slate-950/70 border border-slate-800 flex flex-col gap-1"
+                                      >
+                                        <OptionVisualIllustration
+                                          optionText={stripped}
+                                          visualSpec={uniformOpts[oIdx]}
+                                          optionSvg={q.optionSvgs?.[oIdx]}
+                                          optionImageUrl={optImg}
+                                          isPdfImport={isPdfQ}
+                                          optionIndex={oIdx}
+                                          visualType={q.visualType}
+                                          questionText={q.question}
+                                        />
+                                        <span className="text-[10px] font-bold text-slate-200">
+                                          {String.fromCharCode(65 + oIdx)}.{' '}
+                                          {stripped || (optImg ? `Hình ${String.fromCharCode(65 + oIdx)}` : '')}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
                                 </div>
                               )}
                               <span className="block text-emerald-400 font-bold">
                                 ✓ Đáp án đúng: {String.fromCharCode(65 + (q.correctIndex ?? 0))}.{' '}
-                                {stripOptionPrefix(q.options[q.correctIndex] || '')}
+                                {stripOptionPrefix(q.options[q.correctIndex] || '') ||
+                                  `Hình ${String.fromCharCode(65 + (q.correctIndex ?? 0))}`}
                               </span>
                             </div>
                           );
@@ -2242,69 +2497,218 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                 )}
               </div>
 
-              {/* TẢI LÊN FILE PDF TÀI LIỆU SÁCH GIÁO KHOA */}
-              <div className="bg-slate-800/70 p-3 rounded-2xl border border-slate-700 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="flex items-center gap-1.5 font-bold text-indigo-300 uppercase">
-                    <Upload className="w-4 h-4 text-indigo-400" />
-                    <span>Tải lên file PDF tài liệu Sách Giáo Khoa (Tùy chọn)</span>
+              {/* CHỌN NGUỒN BỘ CÂU HỎI: NHẬP FILE PDF BỘ CÂU HỎI CỦA GIÁO VIÊN (MỚI) HOẶC TẠO BẰNG AI TỪ SGK */}
+              <div className="bg-slate-800/85 p-3 rounded-2xl border-2 border-cyan-500/60 space-y-3 shadow-lg">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <label className="flex items-center gap-1.5 font-black text-cyan-300 uppercase">
+                    <FileCheck2 className="w-4 h-4 text-cyan-400" />
+                    <span>Ô 5: Nguồn bộ câu hỏi trắc nghiệm của bài học</span>
                   </label>
-                  {pdfFileName && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPdfFileName(null);
-                        setPdfBase64(null);
-                        setPdfFileSize(null);
-                      }}
-                      className="text-rose-400 hover:text-rose-300 text-[11px] cursor-pointer"
-                    >
-                      Gỡ file
-                    </button>
-                  )}
+                  <span className="text-[10px] font-bold text-amber-300">
+                    {quizCreationMode === 'teacher_pdf'
+                      ? 'Đọc nguyên văn & hiển thị ảnh thực tế từ PDF'
+                      : 'Tạo câu hỏi tự động bằng AI Gemini'}
+                  </span>
                 </div>
 
-                <div className="border border-dashed border-slate-600 hover:border-indigo-400 rounded-xl p-3 text-center relative bg-slate-900/60 cursor-pointer">
-                  <input
-                    type="file"
-                    accept="application/pdf"
-                    onChange={handlePdfUpload}
-                    className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
-                  />
-                  {pdfFileName ? (
-                    <div className="text-emerald-400 font-bold flex items-center justify-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                      <span>Đã tải: {pdfFileName} ({pdfFileSize})</span>
-                    </div>
-                  ) : (
-                    <div className="text-slate-300 flex items-center justify-center gap-2">
-                      <FileText className="w-4 h-4 text-indigo-400" />
-                      <span>Bấm vào đây để chọn file PDF sách giáo khoa từ máy</span>
-                    </div>
-                  )}
-                </div>
-              </div>
+                {/* 2 Tab chuyển đổi trực quan */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuizCreationMode('teacher_pdf');
+                      setUseSavedQuiz(false);
+                    }}
+                    className={`py-2.5 px-3 rounded-xl font-black text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer border ${
+                      quizCreationMode === 'teacher_pdf'
+                        ? 'bg-gradient-to-r from-cyan-400 to-sky-400 text-slate-950 border-white shadow-md ring-2 ring-cyan-300/60'
+                        : 'bg-slate-900 text-slate-300 hover:text-white border-slate-700'
+                    }`}
+                  >
+                    <Upload className="w-4 h-4 shrink-0" />
+                    <span>📄 Nhập file PDF Bộ Câu Hỏi (Có hình ảnh)</span>
+                  </button>
 
-              {/* LỰA CHỌN SỐ LƯỢNG CÂU HỎI TRẮC NGHIỆM (CÓ THÊM LỰA CHỌN 20 CÂU) */}
-              <div className="bg-slate-800/70 p-3 rounded-2xl border border-slate-700 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="font-bold text-white block">Số lượng câu hỏi trắc nghiệm:</span>
-                  <span className="text-[10px] text-slate-400">Trả lời đúng leo lên +1 móc, trả lời sai tụt xuống -1 móc</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuizCreationMode('ai_textbook');
+                      setUseSavedQuiz(false);
+                    }}
+                    className={`py-2.5 px-3 rounded-xl font-black text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer border ${
+                      quizCreationMode === 'ai_textbook'
+                        ? 'bg-gradient-to-r from-indigo-500 to-purple-500 text-white border-indigo-300 shadow-md ring-2 ring-indigo-400/60'
+                        : 'bg-slate-900 text-slate-300 hover:text-white border-slate-700'
+                    }`}
+                  >
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span>✨ Tạo câu hỏi bằng AI từ Sách Giáo Khoa</span>
+                  </button>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {[3, 5, 8, 10, 15, 20].map((num) => (
-                    <button
-                      key={num}
-                      type="button"
-                      onClick={() => setQuestionCount(num)}
-                      className={`px-2.5 py-1 rounded-lg font-bold text-xs cursor-pointer ${
-                        questionCount === num ? 'bg-amber-400 text-slate-950 font-black shadow' : 'bg-slate-900 text-slate-300 border border-slate-700'
-                      }`}
-                    >
-                      {num} câu
-                    </button>
-                  ))}
-                </div>
+
+                {quizCreationMode === 'teacher_pdf' ? (
+                  <div className="space-y-2.5 animate-in fade-in duration-150">
+                    {/* Khối tải file mẫu bộ câu hỏi (có sẵn hình ảnh minh họa ở cả câu hỏi & 4 đáp án) */}
+                    <div className="bg-slate-950/85 border border-amber-400/50 rounded-xl p-2.5 space-y-2">
+                      <div className="flex items-start gap-2">
+                        <ImageIcon className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                        <div className="text-[11px] leading-snug text-slate-200">
+                          <div className="font-black text-amber-300 uppercase">
+                            Bước 1: Tải file mẫu bộ câu hỏi (có hình ảnh minh họa trực quan)
+                          </div>
+                          <p className="text-slate-300 mt-0.5">
+                            File mẫu gồm đầy đủ câu hỏi có hình ảnh ở <strong>phần câu hỏi</strong>, ở <strong>4 đáp án A/B/C/D</strong> và <strong>cả hai</strong>. Thầy/Cô tải bản <strong>Word (.doc)</strong> để thay nội dung & dán ảnh bài học rồi xuất sang <strong>PDF</strong>, hoặc tải bản <strong>PDF mẫu</strong> để tải lên kiểm thử ngay!
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={handleDownloadSamplePdf}
+                          className="py-2 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow cursor-pointer transition-all"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>⬇️ Tải file PDF mẫu (Có hình ảnh)</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleDownloadSampleWord}
+                          className="py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white border border-sky-400 font-black text-xs flex items-center justify-center gap-1.5 shadow cursor-pointer transition-all"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>📝 Tải file Word (.doc) để soạn & xuất PDF</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Khối tải lên file PDF bộ câu hỏi đã hoàn thiện của giáo viên */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-black text-cyan-300 text-[11px] uppercase">
+                          Bước 2: Tải lên file PDF Bộ Câu Hỏi Trắc Nghiệm của Giáo viên *
+                        </span>
+                        {teacherQuizPdfFileName && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTeacherQuizPdfFileName(null);
+                              setTeacherQuizPdfFileSize(null);
+                              setTeacherQuizPdfBase64(null);
+                            }}
+                            className="text-rose-400 hover:text-rose-300 text-[11px] font-bold cursor-pointer"
+                          >
+                            Gỡ file PDF
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="border-2 border-dashed border-cyan-400/70 hover:border-amber-400 rounded-xl p-4 text-center relative bg-slate-950/75 cursor-pointer transition-colors">
+                        <input
+                          type="file"
+                          accept="application/pdf"
+                          onChange={handleTeacherQuizPdfUpload}
+                          className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                        />
+                        {teacherQuizPdfFileName ? (
+                          <div className="space-y-1">
+                            <div className="text-emerald-400 font-black text-xs sm:text-sm flex items-center justify-center gap-2">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                              <span className="truncate">
+                                Đã chọn: {teacherQuizPdfFileName} ({teacherQuizPdfFileSize})
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-cyan-200">
+                              Hệ thống sẽ đọc nguyên văn câu hỏi, đáp án A/B/C/D và cắt chính xác mọi hình ảnh minh họa trong file PDF!
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            <div className="text-cyan-200 font-black text-xs sm:text-sm flex items-center justify-center gap-2">
+                              <Upload className="w-4 h-4 text-cyan-400" />
+                              <span>Bấm vào đây để chọn file PDF bộ câu hỏi trắc nghiệm từ máy</span>
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              Hỗ trợ đọc chính xác tiếng Việt, tiếng Anh và tự động tách hình ảnh sắc nét cho cả phần câu hỏi lẫn phần đáp án
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 animate-in fade-in duration-150">
+                    {/* TẢI LÊN FILE PDF TÀI LIỆU SÁCH GIÁO KHOA (DÙNG CHO AI TẠO CÂU HỎI & TÓM TẮT) */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="flex items-center gap-1.5 font-bold text-indigo-300 uppercase">
+                          <Upload className="w-4 h-4 text-indigo-400" />
+                          <span>Tải lên file PDF tài liệu Sách Giáo Khoa (Tùy chọn)</span>
+                        </label>
+                        {pdfFileName && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPdfFileName(null);
+                              setPdfBase64(null);
+                              setPdfFileSize(null);
+                            }}
+                            className="text-rose-400 hover:text-rose-300 text-[11px] cursor-pointer"
+                          >
+                            Gỡ file
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="border border-dashed border-slate-600 hover:border-indigo-400 rounded-xl p-3 text-center relative bg-slate-900/60 cursor-pointer">
+                        <input
+                          type="file"
+                          accept="application/pdf"
+                          onChange={handlePdfUpload}
+                          className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                        />
+                        {pdfFileName ? (
+                          <div className="text-emerald-400 font-bold flex items-center justify-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                            <span>Đã tải: {pdfFileName} ({pdfFileSize})</span>
+                          </div>
+                        ) : (
+                          <div className="text-slate-300 flex items-center justify-center gap-2">
+                            <FileText className="w-4 h-4 text-indigo-400" />
+                            <span>Bấm vào đây để chọn file PDF sách giáo khoa từ máy</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* LỰA CHỌN SỐ LƯỢNG CÂU HỎI TRẮC NGHIỆM (CHỈ DÙNG KHI TẠO BẰNG AI) */}
+                    <div className="bg-slate-900/75 p-2.5 rounded-xl border border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-white block">Số lượng câu hỏi AI tạo:</span>
+                        <span className="text-[10px] text-slate-400">
+                          Trả lời đúng leo lên +1 móc, trả lời sai tụt xuống -1 móc
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[3, 5, 8, 10, 15, 20].map((num) => (
+                          <button
+                            key={num}
+                            type="button"
+                            onClick={() => setQuestionCount(num)}
+                            className={`px-2.5 py-1 rounded-lg font-bold text-xs cursor-pointer ${
+                              questionCount === num
+                                ? 'bg-amber-400 text-slate-950 font-black shadow'
+                                : 'bg-slate-800 text-slate-300 border border-slate-700'
+                            }`}
+                          >
+                            {num} câu
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Status indicator about API Key */}
@@ -2335,16 +2739,24 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
               {/* CHỨC NĂNG TÓM TẮT NỘI DUNG BÀI HỌC ĐẶT NGAY PHÍA TRÊN NÚT BẮT ĐẦU TRÒ CHƠI */}
               {renderLessonSummaryBox()}
 
-              {/* SUBMIT BUTTON - BẮT ĐẦU VÀO TRÒ CHƠI */}
+              {/* SUBMIT BUTTON - BẮT ĐẦU VÀO TRÒ CHƠI / TRÍCH XUẤT PDF */}
               <button
                 type="submit"
                 disabled={isLoading}
                 className="w-full py-3 px-4 bg-gradient-to-r from-amber-400 via-orange-500 to-amber-400 hover:from-amber-300 hover:to-orange-400 text-slate-950 font-black text-sm sm:text-base rounded-2xl flex items-center justify-center gap-2 shadow-xl shadow-orange-500/30 cursor-pointer disabled:opacity-50 transform hover:scale-101 active:scale-99 transition-all"
               >
-                <Sparkles className="w-5 h-5 fill-slate-950" />
+                {detectedSavedQuiz && useSavedQuiz ? (
+                  <Sparkles className="w-5 h-5 fill-slate-950" />
+                ) : quizCreationMode === 'teacher_pdf' ? (
+                  <FileCheck2 className="w-5 h-5" />
+                ) : (
+                  <Sparkles className="w-5 h-5 fill-slate-950" />
+                )}
                 <span>
                   {detectedSavedQuiz && useSavedQuiz
                     ? 'SỬ DỤNG BỘ CÂU HỎI ĐÃ LƯU & BẮT ĐẦU CHƠI'
+                    : quizCreationMode === 'teacher_pdf'
+                    ? '📥 ĐỌC FILE PDF BỘ CÂU HỎI & XEM TRƯỚC TRƯỚC KHI CHƠI'
                     : 'BẮT ĐẦU TRÒ CHƠI RỪNG CỔ THỤ 10 MÓC'}
                 </span>
               </button>
