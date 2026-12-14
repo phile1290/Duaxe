@@ -1,5 +1,6 @@
 import { GameMode, LessonSummaryData, Question, QuizSet, SubjectType, WeeklyScoreRecord } from '../types';
 import {
+  isSafeRasterImageDataUrl,
   normalizeQuestionVisuals,
   repairTruncatedVietnameseText,
   sanitizePedagogicalQuestionStem,
@@ -27,14 +28,43 @@ export function stripStoredOptionPrefix(rawOption: string): string {
 export function sanitizeStoredQuestions(questions?: Question[]): Question[] {
   if (!Array.isArray(questions) || questions.length === 0) return [];
   const preCleaned = questions.map((q) => {
+    const isPdfItem =
+      q?.sourceType === 'pdf_import' ||
+      isSafeRasterImageDataUrl(q?.questionImageUrl) ||
+      Boolean(q?.optionImageUrls?.some((u) => isSafeRasterImageDataUrl(u)));
+
     const cleanOpts = Array.isArray(q?.options)
-      ? q.options.map((opt) => stripStoredOptionPrefix(String(opt ?? '')))
+      ? q.options.map((opt, optIdx) => {
+          const rawOpt = String(opt ?? '').trim();
+          if (!rawOpt && q?.optionImageUrls?.[optIdx]) return '';
+          return stripStoredOptionPrefix(rawOpt);
+        })
       : [];
     const correctIdx =
       typeof q?.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
         ? q.correctIndex
         : 0;
-    const cleanExp = repairTruncatedVietnameseText(String(q?.explanation || '').normalize('NFC').trim());
+    const cleanExp = repairTruncatedVietnameseText(
+      String(q?.explanation || '').normalize('NFC').trim()
+    );
+
+    if (isPdfItem) {
+      const preservedQ = repairTruncatedVietnameseText(
+        String(q?.question || '')
+          .normalize('NFC')
+          .replace(/^câu\s*(?:hỏi)?\s*\d+\s*[:.)\-]\s*/i, '')
+          .trim()
+      );
+      return {
+        ...q,
+        sourceType: 'pdf_import' as const,
+        question: preservedQ || String(q?.question || '').trim(),
+        options: cleanOpts,
+        correctIndex: correctIdx,
+        explanation: cleanExp,
+      };
+    }
+
     const cleanQ = sanitizePedagogicalQuestionStem(
       String(q?.question || ''),
       cleanOpts,

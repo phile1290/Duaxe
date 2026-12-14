@@ -358,14 +358,49 @@ export function normalizeQuestionVisuals(
 ): Question[] {
   if (!Array.isArray(questions) || questions.length === 0) return [];
 
-  // Bước 1: Lọc bỏ triệt để các câu hỏi trùng lặp nội dung hoặc trùng đáp án đúng + câu hỏi
+  // Bước 1: Lọc bỏ trùng lặp cho câu hỏi AI tạo; TUYỆT ĐỐI BẢO TOÀN 100% câu hỏi nhập từ file PDF của giáo viên
+  // (kể cả khi nhiều câu hỏi hình ảnh dùng chung câu dẫn như "Quan sát hình ảnh và chọn đáp án đúng")
   const seenFingerprints = new Set<string>(
     excludeQuestionTexts.map((t) => normalizeQuestionFingerprint(t)).filter(Boolean)
   );
   const seenCorrectAnswerPairs = new Set<string>();
+  const seenPdfExactSignatures = new Set<string>();
   const uniqueQuestions: Question[] = [];
 
   for (const q of questions) {
+    const isPdfItem =
+      q.sourceType === 'pdf_import' ||
+      isSafeRasterImageDataUrl(q.questionImageUrl) ||
+      Boolean(q.optionImageUrls?.some((u) => isSafeRasterImageDataUrl(u)));
+
+    if (isPdfItem) {
+      const fp = normalizeQuestionFingerprint(q.question);
+      const hasAnyVisual =
+        isSafeRasterImageDataUrl(q.questionImageUrl) ||
+        Boolean(q.optionImageUrls?.some((u) => isSafeRasterImageDataUrl(u)));
+      if (!fp && !hasAnyVisual) continue;
+
+      // Chỉ loại bỏ nếu trùng tuyệt đối 100% (cùng nội dung câu hỏi + cùng cả 4 đáp án + cùng chữ ký hình ảnh)
+      const optsSig = Array.isArray(q.options)
+        ? q.options.map((o) => normalizeQuestionFingerprint(stripOptionPrefix(String(o || '')))).join('|')
+        : '';
+      const qImgSig = q.questionImageUrl
+        ? `${q.questionImageUrl.length}:${q.questionImageUrl.slice(-48)}`
+        : '';
+      const optImgSig = Array.isArray(q.optionImageUrls)
+        ? q.optionImageUrls
+            .map((u) => (u ? `${u.length}:${u.slice(-24)}` : ''))
+            .join('|')
+        : '';
+      const exactPdfSig = `${fp}__${optsSig}__${qImgSig}__${optImgSig}`;
+      if (exactPdfSig && seenPdfExactSignatures.has(exactPdfSig)) {
+        continue;
+      }
+      if (exactPdfSig) seenPdfExactSignatures.add(exactPdfSig);
+      uniqueQuestions.push(q);
+      continue;
+    }
+
     const fp = normalizeQuestionFingerprint(q.question);
     if (!fp) continue;
     if (seenFingerprints.has(fp)) continue;

@@ -5,7 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 dotenv.config();
 
@@ -843,6 +843,8 @@ async function startServer() {
         content = '',
         extractedPdfText = '',
         answerKeyContext = '',
+        expectedQuestionNumbers = [],
+        targetQuestionNumbers = [],
         pdfPageImages = [],
         pdfBase64 = null,
         totalPages = 0,
@@ -1131,7 +1133,7 @@ ${
           });
         }
 
-        const safePages = pdfPageImages.slice(0, 8);
+        const safePages = pdfPageImages.slice(0, 6);
         const quizParseParts: any[] = [];
         for (const pageImg of safePages) {
           if (pageImg && typeof pageImg.data === 'string' && pageImg.data.length > 100) {
@@ -1154,20 +1156,33 @@ ${
           });
         }
 
+        const cleanExpectedNums: number[] = Array.isArray(expectedQuestionNumbers)
+          ? expectedQuestionNumbers
+              .map((n: any) => Number(n))
+              .filter((n: number) => Number.isInteger(n) && n >= 1 && n <= 500)
+          : [];
+        const cleanTargetNums: number[] = Array.isArray(targetQuestionNumbers)
+          ? targetQuestionNumbers
+              .map((n: any) => Number(n))
+              .filter((n: number) => Number.isInteger(n) && n >= 1 && n <= 500)
+          : [];
+
         const parseSystemInstruction = `Bạn là Hệ thống Số hóa Đề Trắc Nghiệm Giáo dục có độ chính xác tuyệt đối 100% (OCR + Định vị hình ảnh minh họa).
-Nhiệm vụ của bạn là đọc kỹ TỪNG TRANG file PDF bộ câu hỏi trắc nghiệm do giáo viên tải lên để trích xuất NGUYÊN VĂN toàn bộ câu hỏi, 4 đáp án A/B/C/D, đáp án đúng, giải thích, VÀ xác định CHÍNH XÁC TỌA ĐỘ HÌNH ẢNH MINH HỌA đi kèm (kể cả hình ảnh nằm trong phần CÂU HỎI cũng như hình ảnh nằm trong từng phần ĐÁP ÁN A, B, C, D).
+Nhiệm vụ của bạn là đọc kỹ TỪNG TRANG file PDF bộ câu hỏi trắc nghiệm do giáo viên tải lên để trích xuất NGUYÊN VĂN TẤT CẢ CÁC CÂU HỎI xuất hiện trên các trang này (TUYỆT ĐỐI KHÔNG BỎ SÓT BẤT KỲ CÂU HỎI NÀO), gồm 4 đáp án A/B/C/D, đáp án đúng, giải thích, VÀ xác định CHÍNH XÁC TỌA ĐỘ HÌNH ẢNH MINH HỌA đi kèm (kể cả hình ảnh nằm trong phần CÂU HỎI cũng như hình ảnh nằm trong từng phần ĐÁP ÁN A, B, C, D).
 
 QUY TẮC BẮT BUỘC TUYỆT ĐỐI:
-1. TRÍCH XUẤT NGUYÊN VĂN — TUYỆT ĐỐI KHÔNG BỊA ĐẶT HOẶC TỰ NGHĨ THÊM CÂU HỎI:
-   - Đọc đầy đủ 100% các câu hỏi trắc nghiệm có xuất hiện trong các trang PDF đính kèm theo đúng thứ tự từ trên xuống dưới.
+1. TRÍCH XUẤT ĐẦY ĐỦ 100% NGUYÊN VĂN — KHÔNG BỎ SÓT CÂU NÀO, KHÔNG BỊA ĐẶT THÊM CÂU HỎI:
+   - Quét cẩn thận từ mép trên cùng đến mép dưới cùng của MỌI trang PDF đính kèm. Xuất đầy đủ 100% các câu hỏi trắc nghiệm có trong các trang này theo đúng thứ tự số thứ tự "questionNumber" (ví dụ Câu 1, Câu 2, ..., Câu 20).
+   - TUYỆT ĐỐI KHÔNG dừng sớm, KHÔNG cắt bớt số lượng câu hỏi, KHÔNG bỏ qua câu hỏi nằm ở sát mép dưới trang giấy.
+   - Nếu một câu hỏi nằm ở cuối trang cuối cùng của lô này nhưng bị ngắt trang (chỉ có đề bài hoặc mới có đáp án A, B; các đáp án C, D nằm sang trang sau), hãy VẪN xuất câu đó và đặt "isIncompleteAtEnd": true. Với các câu đầy đủ 4 đáp án thì đặt "isIncompleteAtEnd": false.
+   - Bỏ phần đánh số thứ tự đầu câu (VD: "Câu 1:", "Câu 12.") khỏi chuỗi "question", nhưng giữ chính xác số thứ tự nguyên gốc trong trường "questionNumber".
    - Giữ nguyên chính tả tiếng Việt (đầy đủ dấu thanh, không mất ký tự đầu như "màn hình", "bàn phím", "phần mềm"...) và thuật ngữ tiếng Anh (Google Maps, Microsoft Word, PowerPoint, Scratch...).
-   - Bỏ phần đánh số thứ tự đầu câu (VD: "Câu 1:", "Câu 2.") khỏi trường "question".
    - Nếu câu hỏi có ghi nhãn "[Nâng cao]" / "(Nâng cao)" / "Vận dụng cao" -> đặt "isAdvanced": true; ngược lại đặt "isAdvanced": false.
 
 2. TRÍCH XUẤT CHÍNH XÁC 4 ĐÁP ÁN A, B, C, D ("options"):
    - Mảng "options" phải luôn có đúng 4 phần tử theo thứ tự [A, B, C, D].
    - CHỈ ghi nội dung đáp án, TUYỆT ĐỐI KHÔNG ghi kèm chữ cái "A.", "B.", "C.", "D." hay "(A)" ở đầu chuỗi.
-   - Nếu một đáp án trong PDF CHỈ CÓ HÌNH ẢNH (không có chữ mô tả kèm theo) -> để chuỗi rỗng "" cho phần tử đó (TUYỆT ĐỐI KHÔNG tự bịa chữ sai lệch). Nếu có cả hình ảnh và chú thích chữ -> giữ nguyên phần chú thích chữ sạch đẹp.
+   - Nếu một đáp án trong PDF CHỈ CÓ HÌNH ẢNH (không có chữ mô tả kèm theo) -> để chuỗi rỗng "" cho phần tử đó. Nếu có cả hình ảnh và chú thích chữ -> giữ nguyên phần chú thích chữ sạch đẹp.
 
 3. XÁC ĐỊNH CHÍNH XÁC ĐÁP ÁN ĐÚNG ("correctIndex": 0=A, 1=B, 2=C, 3=D):
    - Ưu tiên đọc từ các dấu hiệu trong file PDF: dòng "Đáp án đúng: X", "Đáp án: X", bảng đáp án ở cuối tài liệu, dấu sao (*), dấu tích (✓), chữ in đậm/gạch chân/tô đỏ/tô màu xanh lá.
@@ -1177,15 +1192,23 @@ QUY TẮC BẮT BUỘC TUYỆT ĐỐI:
    - Mỗi trang PDF có tọa độ y từ 0 (mép trên cùng trang) đến 1000 (mép dưới cùng trang), x từ 0 (mép trái cùng trang) đến 1000 (mép phải cùng trang).
    - "questionImage":
      + Nếu câu hỏi có hình ảnh/biểu đồ/sơ đồ/ảnh chụp/hình vẽ minh họa thuộc phần CÂU HỎI -> đặt "hasImage": true, "pageNumber" là đúng số trang PDF chứa hình đó, và xác định khung [ymin, xmin, ymax, xmax] BAO KHÍT LẤY TRỌN VẸN PHẦN HÌNH ẢNH MINH HỌA ĐÓ (bao trọn khung hình minh họa, không cắt mất chi tiết hình, không lấy dính dòng chữ câu hỏi phía trên hay các đáp án A/B/C/D phía dưới).
-     + Nếu câu hỏi KHÔNG có hình ảnh ở phần câu hỏi -> đặt "hasImage": false, ymin=0, xmin=0, ymax=0, xmax=0.
+     + Nếu câu hỏi KHÔNG có hình ảnh ở phần câu hỏi -> đặt "hasImage": false, pageNumber=0, ymin=0, xmin=0, ymax=0, xmax=0.
    - "optionImages" (luôn gồm đúng 4 phần tử tương ứng đáp án A, B, C, D):
      + Với mỗi đáp án i (0=A, 1=B, 2=C, 3=D): Nếu đáp án đó có hình ảnh/biểu tượng/hình vẽ minh họa riêng đi kèm -> đặt "hasImage": true, "pageNumber" là số trang chứa hình đó, và xác định khung [ymin, xmin, ymax, xmax] BAO KHÍT LẤY TRỌN VẸN PHẦN HÌNH ẢNH CỦA RIÊNG ĐÁP ÁN ĐÓ (loại bỏ ký hiệu nhãn A./B./C./D. ở mép nếu tách biệt được, tuyệt đối không cắt lấn sang đáp án bên cạnh!).
-     + Nếu đáp án đó chỉ có văn bản (không có hình ảnh) -> đặt "hasImage": false, ymin=0, xmin=0, ymax=0, xmax=0.
-   - LƯU Ý QUAN TRỌNG: Một câu hỏi có thể chỉ có hình ở câu hỏi, hoặc chỉ có hình ở 4 đáp án, HOẶC CÓ HÌNH Ở CẢ PHẦN CÂU HỎI LẪN PHẦN ĐÁP ÁN — hãy phản ánh trung thực 100% đúng như trong file PDF giáo viên tải lên!`;
+     + Nếu đáp án đó chỉ có văn bản (không có hình ảnh) -> đặt "hasImage": false, pageNumber=0, ymin=0, xmin=0, ymax=0, xmax=0.
+   - LƯU Ý QUAN TRỌNG: Một câu hỏi có thể chỉ có hình ở câu hỏi, hoặc chỉ có hình ở 4 đáp án, HOẶC CÓ HÌNH Ở CẢ PHẦN CÂU HỎI LẪN PHẦN ĐÁP ÁN — hãy phản ánh trung thực 100% đúng như trong file PDF giáo viên tải lên!
+   - BỎ QUA phần "BẢNG ĐÁP ÁN" tổng hợp cuối tài liệu (chỉ dùng bảng đáp án để tra "correctIndex", KHÔNG biến bảng đáp án thành câu hỏi).`;
+
+        const targetDirective =
+          cleanTargetNums.length > 0
+            ? `\n🎯 YÊU CẦU TRÍCH XUẤT BỔ SUNG CHÍNH XÁC: Hãy tìm và trích xuất ĐẦY ĐỦ 100% đúng các câu hỏi sau đây từ các trang PDF đính kèm: Câu ${cleanTargetNums.join(', Câu ')}. Không được bỏ sót bất kỳ câu nào trong danh sách này!\n`
+            : cleanExpectedNums.length > 0
+            ? `\n✅ KIỂM ĐẾM BẮT BUỘC: Trên các trang PDF này có tối thiểu các câu hỏi sau: Câu ${cleanExpectedNums.join(', Câu ')}. Bắt buộc phải trích xuất ĐẦY ĐỦ TẤT CẢ các câu đó (và bất kỳ câu hỏi nào khác nhìn thấy trên hình ảnh trang) — TUYỆT ĐỐI KHÔNG BỎ SÓT CÂU NÀO!\n`
+            : '';
 
         const parsePromptText = `Hãy phân tích và trích xuất đầy đủ 100% các câu hỏi trắc nghiệm, đáp án và tọa độ hình ảnh (cả phần câu hỏi lẫn phần đáp án) từ các trang PDF đính kèm:
 - Tên bài học người dùng nhập: "${lessonTitle}"
-- Môn học: ${subject} (Khối ${detectedGrade})
+- Môn học: ${subject} (Khối ${detectedGrade})${targetDirective}
 ${
   extractedPdfText
     ? `\n=== LỚP VĂN BẢN TRÍCH XUẤT TỪ CÁC TRANG PDF NÀY (DÙNG ĐỂ ĐẢM BẢO 100% CHÍNH TẢ TIẾNG VIỆT & TIẾNG ANH) ===\n${extractedPdfText}\n========================================================================\n`
@@ -1196,8 +1219,8 @@ ${
     : ''
 }
 Trả về JSON theo đúng lược đồ yêu cầu:
-- "lessonTitle": Tên bài học trích xuất từ tiêu đề đề bài trong PDF (viết IN HOA), nếu PDF không ghi rõ thì giữ "${String(lessonTitle || '').toUpperCase()}".
-- "questions": Danh sách đầy đủ các câu hỏi trắc nghiệm có trong các trang này kèm tọa độ hình ảnh chính xác.`;
+- "lessonTitle": Tên bài học trích xuất từ tiêu đề đề bài trong PDF (viết IN HOA), nếu trang này không có tiêu đề bài học thì giữ "${String(lessonTitle || '').toUpperCase()}".
+- "questions": Danh sách ĐẦY ĐỦ 100% các câu hỏi trắc nghiệm có trong các trang này kèm tọa độ hình ảnh chính xác.`;
 
         quizParseParts.push({ text: parsePromptText });
 
@@ -1232,6 +1255,7 @@ Trả về JSON theo đúng lược đồ yêu cầu:
                   correctIndex: { type: Type.INTEGER },
                   explanation: { type: Type.STRING },
                   isAdvanced: { type: Type.BOOLEAN },
+                  isIncompleteAtEnd: { type: Type.BOOLEAN },
                   questionImage: boxSchema,
                   optionImages: {
                     type: Type.ARRAY,
@@ -1245,6 +1269,7 @@ Trả về JSON theo đúng lược đồ yêu cầu:
                   'correctIndex',
                   'explanation',
                   'isAdvanced',
+                  'isIncompleteAtEnd',
                   'questionImage',
                   'optionImages',
                 ],
@@ -1262,6 +1287,7 @@ Trả về JSON theo đúng lược đồ yêu cầu:
               systemInstruction: parseSystemInstruction,
               responseMimeType: 'application/json',
               responseSchema: parseQuizSchema,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             },
           });
 
@@ -1288,6 +1314,7 @@ Trả về JSON theo đúng lược đồ yêu cầu:
                 String(q?.explanation || 'Chúc mừng em đã chọn đúng đáp án chính xác!').trim()
               ),
               isAdvanced: Boolean(q?.isAdvanced),
+              isIncompleteAtEnd: Boolean(q?.isIncompleteAtEnd),
               questionImage: q?.questionImage || {
                 hasImage: false,
                 pageNumber: 0,
