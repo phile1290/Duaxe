@@ -381,16 +381,17 @@ export function normalizeQuestionVisuals(
       if (!fp && !hasAnyVisual) continue;
 
       // Chỉ loại bỏ nếu trùng tuyệt đối 100% (cùng nội dung câu hỏi + cùng cả 4 đáp án + cùng chữ ký hình ảnh)
+      const imgFingerprint = (u?: string | null) => {
+        if (!u) return '';
+        const mid = Math.floor(u.length / 2);
+        return `${u.length}:${u.slice(24, 56)}:${u.slice(mid, mid + 32)}:${u.slice(-32)}`;
+      };
       const optsSig = Array.isArray(q.options)
         ? q.options.map((o) => normalizeQuestionFingerprint(stripOptionPrefix(String(o || '')))).join('|')
         : '';
-      const qImgSig = q.questionImageUrl
-        ? `${q.questionImageUrl.length}:${q.questionImageUrl.slice(-48)}`
-        : '';
+      const qImgSig = imgFingerprint(q.questionImageUrl);
       const optImgSig = Array.isArray(q.optionImageUrls)
-        ? q.optionImageUrls
-            .map((u) => (u ? `${u.length}:${u.slice(-24)}` : ''))
-            .join('|')
+        ? q.optionImageUrls.map((u) => imgFingerprint(u)).join('|')
         : '';
       const exactPdfSig = `${fp}__${optsSig}__${qImgSig}__${optImgSig}`;
       if (exactPdfSig && seenPdfExactSignatures.has(exactPdfSig)) {
@@ -635,6 +636,7 @@ export async function importTeacherQuizFromPdf(params: {
   resolvedLessonTitle?: string;
   totalPages?: number;
   extractedImageCount?: number;
+  detectedQuestionCount?: number;
   isQuotaError?: boolean;
   isAuthError?: boolean;
   message?: string;
@@ -659,6 +661,7 @@ export async function importTeacherQuizFromPdf(params: {
         resolvedLessonTitle: res.resolvedLessonTitle || params.lessonTitle.trim().toUpperCase(),
         totalPages: res.totalPages,
         extractedImageCount: res.extractedImageCount || 0,
+        detectedQuestionCount: res.detectedQuestionCount,
       };
     }
 

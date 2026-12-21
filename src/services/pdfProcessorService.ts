@@ -94,25 +94,83 @@ async function extractPageText(
   try {
     const page = await pdfDoc.getPage(pageNumber);
     const textContent = await page.getTextContent();
-    const lines: string[] = [];
-    let currentLine = '';
-    let lastY: number | null = null;
 
-    for (const item of textContent.items as any[]) {
-      const str = String(item?.str || '');
-      if (!str) continue;
-      const y = Array.isArray(item?.transform) ? Math.round(item.transform[5]) : null;
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
-        if (currentLine.trim()) lines.push(currentLine.trim());
-        currentLine = str;
-      } else {
-        currentLine += (currentLine && !currentLine.endsWith(' ') && !str.startsWith(' ') ? ' ' : '') + str;
+    interface PositionedTextItem {
+      str: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }
+
+    const items: PositionedTextItem[] = [];
+    for (const raw of textContent.items as any[]) {
+      const str = String(raw?.str ?? '');
+      if (!str || !str.trim()) continue;
+      const tr = Array.isArray(raw?.transform) ? raw.transform : [1, 0, 0, 1, 0, 0];
+      const x = Number(tr[4]) || 0;
+      const y = Number(tr[5]) || 0;
+      const height = Math.abs(Number(raw?.height) || Number(tr[3]) || Number(tr[0]) || 10);
+      const width = Math.abs(Number(raw?.width) || 0);
+      items.push({ str, x, y, width, height });
+    }
+
+    if (items.length === 0) return '';
+
+    // Sắp xếp theo thứ tự đọc trực quan: từ trên xuống dưới (Y giảm dần trong hệ tọa độ PDF), rồi từ trái sang phải (X tăng dần)
+    items.sort((a, b) => {
+      if (Math.abs(b.y - a.y) > 2.5) return b.y - a.y;
+      return a.x - b.x;
+    });
+
+    interface VisualLine {
+      y: number;
+      height: number;
+      items: PositionedTextItem[];
+    }
+
+    const visualLines: VisualLine[] = [];
+    for (const item of items) {
+      let matchedLine: VisualLine | null = null;
+      for (let i = visualLines.length - 1; i >= Math.max(0, visualLines.length - 4); i--) {
+        const candidate = visualLines[i];
+        const tol = Math.max(3.5, Math.min(candidate.height, item.height) * 0.48);
+        if (Math.abs(candidate.y - item.y) <= tol) {
+          matchedLine = candidate;
+          break;
+        }
       }
-      if (y !== null) lastY = y;
+      if (matchedLine) {
+        matchedLine.items.push(item);
+      } else {
+        visualLines.push({ y: item.y, height: item.height, items: [item] });
+      }
     }
-    if (currentLine.trim()) {
-      lines.push(currentLine.trim());
+
+    visualLines.sort((a, b) => b.y - a.y);
+
+    const lines: string[] = [];
+    for (const line of visualLines) {
+      line.items.sort((a, b) => a.x - b.x);
+      let lineStr = '';
+      let prevEndX: number | null = null;
+      for (const it of line.items) {
+        if (!lineStr) {
+          lineStr = it.str;
+        } else {
+          const gap = prevEndX !== null ? it.x - prevEndX : 0;
+          const needsSpace =
+            !lineStr.endsWith(' ') &&
+            !it.str.startsWith(' ') &&
+            (gap > 1.2 || (/[A-Za-zÀ-Ỹ0-9.,:;!?)\]]$/.test(lineStr) && /^[A-Za-zÀ-Ỹ0-9(\[]/.test(it.str) && gap > 0.5));
+          lineStr += (needsSpace ? ' ' : '') + it.str;
+        }
+        prevEndX = it.x + it.width;
+      }
+      const trimmed = lineStr.replace(/\s+/g, ' ').trim();
+      if (trimmed) lines.push(trimmed);
     }
+
     return lines.join('\n').normalize('NFC').trim();
   } catch {
     return '';
@@ -458,11 +516,21 @@ export async function preparePdfLessonForGemini(params: {
 
 export interface PdfImageBoxSpec {
   hasImage?: boolean;
+  imageId?: string;
   pageNumber?: number;
   ymin?: number;
   xmin?: number;
   ymax?: number;
   xmax?: number;
+}
+
+export interface DetectedPdfImageRegion {
+  id: string;
+  pageNumber: number;
+  ymin: number;
+  xmin: number;
+  ymax: number;
+  xmax: number;
 }
 
 export interface ExtractedTeacherQuizResult {
@@ -471,20 +539,157 @@ export interface ExtractedTeacherQuizResult {
   questions?: import('../types').Question[];
   totalPages?: number;
   extractedImageCount?: number;
+  detectedQuestionCount?: number;
   isQuotaError?: boolean;
   isAuthError?: boolean;
   message?: string;
 }
 
+function multiplyAffineMatrix(m1: number[], m2: number[]): number[] {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+function computeBoxIoU(
+  a: { ymin: number; xmin: number; ymax: number; xmax: number },
+  b: { ymin: number; xmin: number; ymax: number; xmax: number }
+): { iou: number; interArea: number; areaA: number; areaB: number } {
+  const ix1 = Math.max(a.xmin, b.xmin);
+  const iy1 = Math.max(a.ymin, b.ymin);
+  const ix2 = Math.min(a.xmax, b.xmax);
+  const iy2 = Math.min(a.ymax, b.ymax);
+  const interW = Math.max(0, ix2 - ix1);
+  const interH = Math.max(0, iy2 - iy1);
+  const interArea = interW * interH;
+  const areaA = Math.max(1, (a.xmax - a.xmin) * (a.ymax - a.ymin));
+  const areaB = Math.max(1, (b.xmax - b.xmin) * (b.ymax - b.ymin));
+  const unionArea = Math.max(1, areaA + areaB - interArea);
+  return { iou: interArea / unionArea, interArea, areaA, areaB };
+}
+
+/**
+ * Quét trực tiếp danh sách Operator của trang PDF (PDF Image XObjects) và tính chính xác toán học
+ * tọa độ chuẩn hóa [ymin, xmin, ymax, xmax] (0..1000) của TỪNG HÌNH ẢNH NHÚNG GỐC trong file PDF (Word/Docs/Canva/PowerPoint...).
+ * Nhờ đó hình ảnh câu hỏi và 4 đáp án được cắt chính xác tuyệt đối đến từng điểm ảnh!
+ */
+async function extractEmbeddedImageBoxesFromPage(
+  pdfDoc: pdfjsLib.PDFDocumentProxy,
+  pageNumber: number
+): Promise<DetectedPdfImageRegion[]> {
+  try {
+    const page = await pdfDoc.getPage(pageNumber);
+    const viewport = page.getViewport({ scale: 1 });
+    const vpW = Math.max(1, viewport.width);
+    const vpH = Math.max(1, viewport.height);
+    const opList = await page.getOperatorList();
+    const OPS = pdfjsLib.OPS as any;
+
+    const imageOps = new Set<number>(
+      [
+        OPS?.paintImageXObject,
+        OPS?.paintInlineImageXObject,
+        OPS?.paintImageXObjectRepeat,
+        OPS?.paintJpegXObject,
+      ].filter((v) => typeof v === 'number')
+    );
+
+    const rawBoxes: Array<{ ymin: number; xmin: number; ymax: number; xmax: number }> = [];
+    let ctm: number[] = Array.isArray(viewport.transform)
+      ? [...viewport.transform]
+      : [1, 0, 0, -1, 0, vpH];
+    const stack: number[][] = [];
+
+    for (let i = 0; i < opList.fnArray.length; i++) {
+      const fn = opList.fnArray[i];
+      const args = opList.argsArray[i];
+
+      if (fn === OPS?.save) {
+        stack.push([...ctm]);
+      } else if (fn === OPS?.restore) {
+        if (stack.length > 0) {
+          ctm = stack.pop()!;
+        }
+      } else if (fn === OPS?.transform && Array.isArray(args) && args.length >= 6) {
+        ctm = multiplyAffineMatrix(ctm, args.slice(0, 6).map(Number));
+      } else if (imageOps.has(fn)) {
+        // Trong PDF, mọi Image XObject được vẽ vào hình vuông đơn vị [0,0]..[1,1] nhân với CTM
+        const corners = [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+          [0, 1],
+        ].map(([u, v]) => [
+          ctm[0] * u + ctm[2] * v + ctm[4],
+          ctm[1] * u + ctm[3] * v + ctm[5],
+        ]);
+
+        const xs = corners.map((c) => c[0]);
+        const ys = corners.map((c) => c[1]);
+        const xmin = Math.max(0, Math.min(1000, Math.round((Math.min(...xs) / vpW) * 1000)));
+        const xmax = Math.max(0, Math.min(1000, Math.round((Math.max(...xs) / vpW) * 1000)));
+        const ymin = Math.max(0, Math.min(1000, Math.round((Math.min(...ys) / vpH) * 1000)));
+        const ymax = Math.max(0, Math.min(1000, Math.round((Math.max(...ys) / vpH) * 1000)));
+
+        const wNorm = xmax - xmin;
+        const hNorm = ymax - ymin;
+
+        // Lọc bỏ các đường kẻ mảnh/trang trí quá nhỏ (<1.6% rộng hoặc <1.4% cao) và ảnh scan nền toàn trang (>88% cả 2 chiều)
+        if (wNorm < 16 || hNorm < 14) continue;
+        if (wNorm > 880 && hNorm > 880) continue;
+
+        rawBoxes.push({ ymin, xmin, ymax, xmax });
+      }
+    }
+
+    if (rawBoxes.length === 0) return [];
+
+    // Khử trùng lặp các thao tác vẽ mask/lớp trùng nhau tại cùng một tọa độ
+    const deduped: Array<{ ymin: number; xmin: number; ymax: number; xmax: number }> = [];
+    for (const box of rawBoxes) {
+      const existingIdx = deduped.findIndex((b) => computeBoxIoU(b, box).iou >= 0.85);
+      if (existingIdx === -1) {
+        deduped.push(box);
+      } else {
+        deduped[existingIdx] = {
+          ymin: Math.min(deduped[existingIdx].ymin, box.ymin),
+          xmin: Math.min(deduped[existingIdx].xmin, box.xmin),
+          ymax: Math.max(deduped[existingIdx].ymax, box.ymax),
+          xmax: Math.max(deduped[existingIdx].xmax, box.xmax),
+        };
+      }
+    }
+
+    // Sắp xếp từ trên xuống dưới (nhóm hàng trong khoảng 28/1000), rồi từ trái sang phải
+    deduped.sort((a, b) => {
+      if (Math.abs(a.ymin - b.ymin) > 28) return a.ymin - b.ymin;
+      return a.xmin - b.xmin;
+    });
+
+    return deduped.slice(0, 45).map((b, idx) => ({
+      id: `P${pageNumber}_IMG_${idx + 1}`,
+      pageNumber,
+      ...b,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 async function renderPdfPageToCanvas(
   pdfDoc: pdfjsLib.PDFDocumentProxy,
   pageNumber: number,
-  targetWidth = 1650
+  targetWidth = 1800
 ): Promise<HTMLCanvasElement | null> {
   try {
     const page = await pdfDoc.getPage(pageNumber);
     const unscaledViewport = page.getViewport({ scale: 1 });
-    const scale = Math.min(2.8, Math.max(1.2, targetWidth / Math.max(1, unscaledViewport.width)));
+    const scale = Math.min(3.0, Math.max(1.35, targetWidth / Math.max(1, unscaledViewport.width)));
     const viewport = page.getViewport({ scale });
 
     const canvas = document.createElement('canvas');
@@ -512,7 +717,7 @@ async function renderPdfPageToCanvas(
 
 function canvasToScaledJpegBase64(
   sourceCanvas: HTMLCanvasElement,
-  maxWidth = 1120,
+  maxWidth = 1180,
   quality = 0.78
 ): string {
   const ratio = Math.min(1, maxWidth / Math.max(1, sourceCanvas.width));
@@ -538,6 +743,106 @@ function canvasToScaledJpegBase64(
 }
 
 /**
+ * Đối chiếu tọa độ hình ảnh từ Gemini với các khung ảnh nhúng gốc PDF (Image XObjects) trên trang:
+ * 1. Nếu Gemini trả về đúng imageId (VD: "P2_IMG_3") -> dùng chính xác 100% tọa độ toán học của ảnh gốc!
+ * 2. Nếu Gemini không điền imageId nhưng khung dự đoán khớp chặt với duy nhất 1 ảnh nhúng gốc -> tự động bắt dính (snap) sang tọa độ ảnh gốc!
+ * 3. Nếu là hình vector/PDF scan (không có ảnh nhúng gốc khớp) -> dùng tọa độ chuẩn hóa do Gemini xác định.
+ */
+function resolveExactImageBoxForPage(
+  rawBox: PdfImageBoxSpec | null | undefined,
+  pageRegions: DetectedPdfImageRegion[],
+  fallbackPageNumber: number,
+  validPageSet: Set<number>
+): { pageNumber: number; box: PdfImageBoxSpec; isExactNativeRegion: boolean } | null {
+  if (!rawBox || !rawBox.hasImage) return null;
+
+  // 1. Ưu tiên tuyệt đối mã ảnh nhúng gốc imageId (chính xác từng điểm ảnh)
+  const cleanId = String(rawBox.imageId || '').trim();
+  if (cleanId) {
+    const exactMatch = pageRegions.find((r) => r.id.toLowerCase() === cleanId.toLowerCase());
+    if (exactMatch) {
+      return {
+        pageNumber: exactMatch.pageNumber,
+        box: {
+          hasImage: true,
+          imageId: exactMatch.id,
+          pageNumber: exactMatch.pageNumber,
+          ymin: exactMatch.ymin,
+          xmin: exactMatch.xmin,
+          ymax: exactMatch.ymax,
+          xmax: exactMatch.xmax,
+        },
+        isExactNativeRegion: true,
+      };
+    }
+  }
+
+  const targetPage =
+    typeof rawBox.pageNumber === 'number' && validPageSet.has(rawBox.pageNumber)
+      ? rawBox.pageNumber
+      : fallbackPageNumber;
+
+  const ymin = Number(rawBox.ymin);
+  const xmin = Number(rawBox.xmin);
+  const ymax = Number(rawBox.ymax);
+  const xmax = Number(rawBox.xmax);
+  if (
+    !Number.isFinite(ymin) ||
+    !Number.isFinite(xmin) ||
+    !Number.isFinite(ymax) ||
+    !Number.isFinite(xmax) ||
+    ymax <= ymin ||
+    xmax <= xmin
+  ) {
+    return null;
+  }
+
+  const regionsOnTargetPage = pageRegions.filter((r) => r.pageNumber === targetPage);
+  if (regionsOnTargetPage.length > 0) {
+    const pred = { ymin, xmin, ymax, xmax };
+    const overlapping = regionsOnTargetPage
+      .map((r) => ({ region: r, metrics: computeBoxIoU(pred, r) }))
+      .filter(({ metrics }) => metrics.interArea > 0);
+
+    // Chỉ snap nếu khung dự đoán khớp chặt với DUY NHẤT 1 ảnh gốc (tránh trường hợp hình ghép nhiều thành phần)
+    const strongMatches = overlapping.filter(
+      ({ metrics }) =>
+        metrics.iou >= 0.42 ||
+        (metrics.interArea / metrics.areaB >= 0.72 && metrics.areaA <= metrics.areaB * 2.15)
+    );
+    if (strongMatches.length === 1 && overlapping.length <= 2) {
+      const winner = strongMatches[0].region;
+      return {
+        pageNumber: winner.pageNumber,
+        box: {
+          hasImage: true,
+          imageId: winner.id,
+          pageNumber: winner.pageNumber,
+          ymin: winner.ymin,
+          xmin: winner.xmin,
+          ymax: winner.ymax,
+          xmax: winner.xmax,
+        },
+        isExactNativeRegion: true,
+      };
+    }
+  }
+
+  return {
+    pageNumber: targetPage,
+    box: {
+      hasImage: true,
+      pageNumber: targetPage,
+      ymin,
+      xmin,
+      ymax,
+      xmax,
+    },
+    isExactNativeRegion: false,
+  };
+}
+
+/**
  * Cắt chính xác vùng hình ảnh theo tọa độ chuẩn hóa [0..1000] từ trang PDF độ phân giải cao,
  * tự động loại bỏ khoảng trắng thừa ở 4 cạnh, kiểm tra ảnh không bị rỗng, và nén JPEG sắc nét.
  */
@@ -545,7 +850,8 @@ function cropAndRefineImageFromCanvas(
   pageCanvas: HTMLCanvasElement,
   box: PdfImageBoxSpec | null | undefined,
   maxOutputWidth: number,
-  jpegQuality = 0.8
+  jpegQuality = 0.82,
+  isExactNativeRegion = false
 ): string | null {
   if (!box || !box.hasImage) return null;
   const ymin = Number(box.ymin);
@@ -562,14 +868,14 @@ function cropAndRefineImageFromCanvas(
     return null;
   }
 
-  // Cho phép biên mở nhẹ 4/1000 (~0.4%) để không bị xén viền hình vẽ
-  const padNorm = 4;
+  // Nếu là tọa độ toán học ảnh nhúng gốc PDF -> cắt chuẩn sát cạnh (pad=1); nếu là tọa độ AI -> mở nhẹ pad=3
+  const padNorm = isExactNativeRegion ? 1 : 3;
   const cYmin = Math.max(0, Math.min(999, ymin - padNorm));
   const cXmin = Math.max(0, Math.min(999, xmin - padNorm));
   const cYmax = Math.max(0, Math.min(1000, ymax + padNorm));
   const cXmax = Math.max(0, Math.min(1000, xmax + padNorm));
 
-  if (cYmax - cYmin < 15 || cXmax - cXmin < 15) {
+  if (cYmax - cYmin < 10 || cXmax - cXmin < 10) {
     return null;
   }
 
@@ -578,7 +884,7 @@ function cropAndRefineImageFromCanvas(
   const sw = Math.max(1, Math.ceil(((cXmax - cXmin) / 1000) * pageCanvas.width));
   const sh = Math.max(1, Math.ceil(((cYmax - cYmin) / 1000) * pageCanvas.height));
 
-  if (sw < 24 || sh < 24) return null;
+  if (sw < 16 || sh < 16) return null;
 
   const tempCanvas = document.createElement('canvas');
   tempCanvas.width = sw;
@@ -606,7 +912,7 @@ function cropAndRefineImageFromCanvas(
       const g = data[idx + 1];
       const b = data[idx + 2];
       const a = data[idx + 3];
-      if (a > 20 && (r < 244 || g < 244 || b < 244)) {
+      if (a > 20 && (r < 245 || g < 245 || b < 245)) {
         nonWhiteCount++;
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
@@ -619,20 +925,20 @@ function cropAndRefineImageFromCanvas(
   const totalPixels = sw * sh;
   const nonWhiteRatio = nonWhiteCount / Math.max(1, totalPixels);
 
-  // Nếu vùng cắt gần như trắng trơn (< 0.4% pixel có màu) -> bỏ qua để tránh khung trắng vô nghĩa
-  if (maxX <= minX || maxY <= minY || nonWhiteRatio < 0.004) {
+  // Nếu vùng cắt gần như trắng trơn (< 0.3% pixel có màu) -> bỏ qua để tránh khung trắng vô nghĩa
+  if (maxX <= minX || maxY <= minY || nonWhiteRatio < 0.003) {
     tempCanvas.width = 1;
     tempCanvas.height = 1;
     return null;
   }
 
-  const trimPad = 6;
+  const trimPad = isExactNativeRegion ? 4 : 6;
   const tx = Math.max(0, minX - trimPad);
   const ty = Math.max(0, minY - trimPad);
   const tw = Math.min(sw - tx, maxX - minX + 1 + trimPad * 2);
   const th = Math.min(sh - ty, maxY - minY + 1 + trimPad * 2);
 
-  if (tw < 20 || th < 20) {
+  if (tw < 14 || th < 14) {
     tempCanvas.width = 1;
     tempCanvas.height = 1;
     return null;
@@ -669,10 +975,41 @@ function cropAndRefineImageFromCanvas(
 }
 
 /**
- * Quét số thứ tự các câu hỏi (Câu 1, Câu 2, ..., Câu 20 / Question 1...) xuất hiện trong lớp văn bản của 1 trang PDF,
- * tự động loại bỏ vùng "BẢNG ĐÁP ÁN" tổng hợp cuối tài liệu để không đếm nhầm bảng đáp án thành câu hỏi.
+ * Kiểm tra xem một trang PDF có phải CHỈ là trang Bảng đáp án tổng hợp cuối tài liệu (không chứa câu hỏi mới) hay không
  */
-function detectQuestionNumbersOnPage(rawPageText: string): number[] {
+function isAnswerKeyOnlyPage(rawPageText: string): boolean {
+  if (!rawPageText) return false;
+  const lines = rawPageText
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return false;
+
+  const firstFewNorm = lines
+    .slice(0, 3)
+    .map((l) => normalizeForSearch(l))
+    .join(' ');
+  const startsWithKeyTitle =
+    firstFewNorm.includes('bang dap an') ||
+    firstFewNorm.includes('dap an tham khao') ||
+    firstFewNorm.includes('huong dan cham');
+
+  if (!startsWithKeyTitle) return false;
+
+  // Đảm bảo không có các phương án A. B. C. D. dài như một câu hỏi thực sự trên trang này
+  const hasOptionLines = lines.some((l) => /^[A-D]\s*[.)]\s+\S{3,}/.test(l));
+  return !hasOptionLines;
+}
+
+/**
+ * Quét số thứ tự các câu hỏi (Câu 1, Câu 2, ..., Câu 20 / Question 1...) xuất hiện trong lớp văn bản của 1 trang PDF,
+ * hỗ trợ cả trường hợp tiêu đề "Câu 15" đứng riêng 1 dòng, "Câu 15:", "Câu 15.", "Câu 15 -", "Question 15",
+ * và tự động dừng trước vùng "BẢNG ĐÁP ÁN" tổng hợp cuối tài liệu.
+ */
+function detectQuestionNumbersOnPage(
+  rawPageText: string,
+  allowBareNumeric = false
+): number[] {
   if (!rawPageText) return [];
   const lines = rawPageText.split('\n');
   const found: number[] = [];
@@ -693,17 +1030,32 @@ function detectQuestionNumbersOnPage(rawPageText: string): number[] {
 
     // Bỏ qua dòng liệt kê ngắn kiểu bảng đáp án: "Câu 1: A   Câu 2: B   Câu 3: C"
     const compactAnswerMatches = line.match(/(?:câu\s*)?\d+\s*[-.:]\s*[A-D]\b/gi);
-    if (compactAnswerMatches && compactAnswerMatches.length >= 3) {
+    if (compactAnswerMatches && compactAnswerMatches.length >= 2) {
       continue;
     }
 
-    const match = line.match(
-      /^(?:câu(?:\s+hỏi)?|question)\s*0?(\d{1,3})\s*(?:[:.)\-–—]|\s+\[|\s+(?=[A-ZÀ-Ỹ]))/i
+    // Khớp mọi biến thể tiêu đề "Câu N", "Câu N:", "Câu N.", "Câu hỏi N:", "Question N:" (kể cả đứng riêng 1 dòng hoặc sau khoảng trắng)
+    const explicitMatch = line.match(
+      /^(?:câu(?:\s+hỏi)?|question)\s*0?(\d{1,3})\b(?:\s*[:.)\-–—]|\s+\S|\s*$)/i
     );
-    if (match) {
-      const qNum = parseInt(match[1], 10);
-      if (qNum >= 1 && qNum <= 500 && !found.includes(qNum)) {
+    if (explicitMatch) {
+      const qNum = parseInt(explicitMatch[1], 10);
+      // Loại trừ dòng đơn giản dạng "Câu 1: A" (bảng đáp án dọc 1 cột)
+      const isVerticalKeyRow = /^(?:câu(?:\s+hỏi)?|question)\s*0?\d{1,3}\s*[:.\-–—]\s*[A-D]\s*$/i.test(line);
+      if (!isVerticalKeyRow && qNum >= 1 && qNum <= 500 && !found.includes(qNum)) {
         found.push(qNum);
+      }
+      continue;
+    }
+
+    // Chế độ dự phòng khi toàn bộ file PDF chỉ đánh số dạng "1. ...", "2. ...", ..., "16. ..." mà không có chữ "Câu"
+    if (allowBareNumeric) {
+      const bareMatch = line.match(/^0?(\d{1,3})\s*[.)]\s+\S{4,}/);
+      if (bareMatch) {
+        const qNum = parseInt(bareMatch[1], 10);
+        if (qNum >= 1 && qNum <= 200 && !found.includes(qNum)) {
+          found.push(qNum);
+        }
       }
     }
   }
@@ -712,7 +1064,7 @@ function detectQuestionNumbersOnPage(rawPageText: string): number[] {
 }
 
 /**
- * Kiểm tra xem đầu trang tiếp theo có bắt đầu bằng đáp án dở dang (B., C., D. hoặc Đáp án đúng)
+ * Kiểm tra xem đầu trang tiếp theo có bắt đầu bằng đáp án dở dang (A., B., C., D. hoặc Đáp án đúng)
  * trước khi xuất hiện "Câu N" tiếp theo hay không -> dấu hiệu một câu hỏi bị ngắt sang trang sau.
  */
 function pageStartsWithContinuation(rawPageText: string): boolean {
@@ -722,12 +1074,20 @@ function pageStartsWithContinuation(rawPageText: string): boolean {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  for (const line of lines.slice(0, 6)) {
-    if (/^(?:câu(?:\s+hỏi)?|question)\s*\d+/i.test(line)) {
+  for (const line of lines.slice(0, 8)) {
+    const norm = normalizeForSearch(line);
+    if (
+      norm.startsWith('bang dap an') ||
+      norm.startsWith('dap an tham khao') ||
+      norm.startsWith('huong dan cham')
+    ) {
+      return false;
+    }
+    if (/^(?:câu(?:\s+hỏi)?|question)\s*0?\d+/i.test(line)) {
       return false;
     }
     if (
-      /^(?:[B-D]\s*[.):]|Đáp\s*án(?:\s*đúng)?\s*[:.]|Giải\s*thích\s*[:.])/i.test(line)
+      /^(?:[A-D]\s*[.):]\s*|Đáp\s*án(?:\s*đúng)?\s*[:.]|Giải\s*thích\s*[:.])/i.test(line)
     ) {
       return true;
     }
@@ -737,7 +1097,7 @@ function pageStartsWithContinuation(rawPageText: string): boolean {
 
 /**
  * Trích xuất ngữ cảnh "BẢNG ĐÁP ÁN" tổng hợp từ các trang cuối file PDF (quét tới 5 trang cuối)
- * và phân tích bản đồ { số câu -> chỉ số đáp án đúng 0..3 } làm dự phòng đối chiếu.
+ * và phân tích bản đồ { số câu -> chỉ số đáp án đúng 0..3 } làm đối chiếu độ chính xác tuyệt đối.
  */
 function extractAnswerKeyContextAndMap(
   pageTexts: Map<number, string>,
@@ -761,7 +1121,12 @@ function extractAnswerKeyContextAndMap(
     if (hasKeyHeader || inlinePairs.length >= 4) {
       answerKeyParts.push(`[Trang ${p}]:\n${rawTxt}`);
       const keySection = hasKeyHeader
-        ? rawTxt.slice(Math.max(0, rawTxt.search(/bảng\s*đáp\s*án|đáp\s*án\s*tham\s*khảo|hướng\s*dẫn\s*chấm/i)))
+        ? rawTxt.slice(
+            Math.max(
+              0,
+              rawTxt.search(/bảng\s*đáp\s*án|đáp\s*án\s*tham\s*khảo|hướng\s*dẫn\s*chấm/i)
+            )
+          )
         : rawTxt;
       const pairRegex = /(?:câu\s*)?0?(\d{1,3})\s*[-.:]\s*([A-D])\b/gi;
       let m: RegExpExecArray | null;
@@ -782,35 +1147,64 @@ function extractAnswerKeyContextAndMap(
 }
 
 interface TrackedExtractedQuestion {
+  uid: string;
   qNum: number;
   pageNumber: number;
+  orderOnPage: number;
   isIncompleteAtEnd: boolean;
+  hasExplicitInlineAnswer: boolean;
   question: import('../types').Question;
   imageCount: number;
 }
 
-function scoreQuestionCompleteness(item: TrackedExtractedQuestion): number {
-  const filledOpts = item.question.options.reduce((acc, opt, idx) => {
+function countFilledOptions(q: import('../types').Question): number {
+  return q.options.reduce((acc, opt, idx) => {
     const hasText = Boolean(String(opt || '').trim());
-    const hasImg = Boolean(item.question.optionImageUrls?.[idx]);
+    const hasImg = Boolean(q.optionImageUrls?.[idx]);
     return acc + (hasText || hasImg ? 1 : 0);
   }, 0);
-  const completeBonus = item.isIncompleteAtEnd ? 0 : 25;
+}
+
+function scoreQuestionCompleteness(item: TrackedExtractedQuestion): number {
+  const filledOpts = countFilledOptions(item.question);
+  const completeBonus = !item.isIncompleteAtEnd && filledOpts === 4 ? 40 : item.isIncompleteAtEnd ? 0 : 15;
+  const inlineAnswerBonus = item.hasExplicitInlineAnswer ? 6 : 0;
   return (
     completeBonus +
+    inlineAnswerBonus +
     filledOpts * 15 +
-    item.imageCount * 8 +
+    item.imageCount * 10 +
     Math.min(20, Math.floor((item.question.question || '').length / 10))
   );
 }
 
+function areSimilarQuestionStems(stemA: string, stemB: string): boolean {
+  const a = normalizeForSearch(stemA);
+  const b = normalizeForSearch(stemB);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const minLen = Math.min(a.length, b.length);
+  if (minLen >= 18 && (a.startsWith(b.slice(0, minLen)) || b.startsWith(a.slice(0, minLen)))) {
+    return true;
+  }
+  const wordsA = new Set(a.split(' ').filter((w) => w.length >= 2));
+  const wordsB = new Set(b.split(' ').filter((w) => w.length >= 2));
+  if (wordsA.size === 0 || wordsB.size === 0) return false;
+  let overlap = 0;
+  for (const w of wordsA) {
+    if (wordsB.has(w)) overlap++;
+  }
+  const jaccard = overlap / Math.max(1, wordsA.size + wordsB.size - overlap);
+  return jaccard >= 0.72;
+}
+
 /**
- * Đọc file PDF BỘ CÂU HỎI TRẮC NGHIỆM do giáo viên tải lên với cơ chế ZERO-DROP (KHÔNG BỎ SÓT CÂU NÀO):
- * - Xử lý TOÀN BỘ các trang PDF (hỗ trợ tới 100 trang, 20-100+ câu hỏi).
- * - Chia lô thông minh 2 trang/lượt, tự động nén vừa ngân sách payload Vercel (<1.9MB) & tự thử lại từng trang lẻ nếu gặp sự cố mạng/timeout.
- * - Tự động nối câu hỏi bị ngắt qua 2 trang giấy (cross-page boundary overlap).
- * - Quét kiểm đếm và tự động chạy lượt trích xuất bổ sung nếu phát hiện bất kỳ câu hỏi nào bị sót.
- * - Cắt chính xác HÌNH ẢNH THỰC TẾ sắc nét từ trang PDF độ phân giải cao cho cả CÂU HỎI và 4 ĐÁP ÁN A, B, C, D.
+ * Đọc file PDF BỘ CÂU HỎI TRẮC NGHIỆM do giáo viên tải lên với kiến trúc ZERO-DROP & ẢNH NHÚNG GỐC CHÍNH XÁC 100%:
+ * 1. Quét toàn bộ trang PDF: trích xuất văn bản theo thứ tự đọc trực quan + đo toán học tọa độ mọi ảnh nhúng gốc PDF (Image XObjects).
+ * 2. Trích xuất tập trung TỪNG TRANG ĐƠN LẺ (song song 2 trang/nhịp): loại bỏ hoàn toàn nhầm trang cắt ảnh, không bị timeout/giới hạn payload trên Vercel, không dừng sớm.
+ * 3. Tự động phát hiện và ghép nối riêng mọi câu hỏi bị ngắt qua ranh giới 2 trang giấy bằng chế độ độ chính xác cao (ThinkingLevel.MEDIUM).
+ * 4. Hậu kiểm ZERO-DROP đối chiếu từng trang + tổng số câu phát hiện + bảng đáp án: tự động quét bổ sung chính xác mọi câu hỏi bị thiếu/chưa đủ 4 đáp án ở chế độ độ chính xác cao.
+ * 5. Tuyệt đối KHÔNG BAO GIỜ ghi đè mất các câu hỏi có nội dung khác nhau.
  */
 export async function extractTeacherQuizFromPdf(params: {
   pdfBase64: string;
@@ -846,20 +1240,59 @@ export async function extractTeacherQuizFromPdf(params: {
 
     const maxPagesToProcess = Math.min(totalPages, 100);
     onStatusUpdate?.(
-      `Đang quét toàn bộ ${maxPagesToProcess} trang PDF để kiểm đếm chính xác số lượng câu hỏi & bảng đáp án...`
+      `Đang phân tích cấu trúc ${maxPagesToProcess} trang PDF, kiểm đếm câu hỏi & định vị khung hình ảnh gốc...`
     );
 
     const pageTexts = new Map<number, string>();
+    const pageImageRegions = new Map<number, DetectedPdfImageRegion[]>();
     const pageQuestionNumbers = new Map<number, number[]>();
     const questionToPages = new Map<number, number[]>();
     const detectedQuestionNumSet = new Set<number>();
 
+    // Bước 1: Quét lớp văn bản chuẩn thứ tự đọc + đo toán học mọi ảnh nhúng gốc PDF trên từng trang
     for (let p = 1; p <= maxPagesToProcess; p++) {
-      const txt = await extractPageText(pdfDoc, p);
+      const [txt, imgRegions] = await Promise.all([
+        extractPageText(pdfDoc, p),
+        extractEmbeddedImageBoxesFromPage(pdfDoc, p),
+      ]);
       if (txt) {
         pageTexts.set(p, txt);
-        const nums = detectQuestionNumbersOnPage(txt);
+      }
+      if (imgRegions.length > 0) {
+        pageImageRegions.set(p, imgRegions);
+      }
+    }
+
+    // Phát hiện số câu bằng từ khóa "Câu N / Question N"; nếu cả file không dùng chữ "Câu" thì tự bật chế độ nhận diện "1. / 2. / ..."
+    for (let p = 1; p <= maxPagesToProcess; p++) {
+      const txt = pageTexts.get(p) || '';
+      if (!txt) continue;
+      const nums = detectQuestionNumbersOnPage(txt, false);
+      if (nums.length > 0) {
+        pageQuestionNumbers.set(p, nums);
+        for (const n of nums) {
+          detectedQuestionNumSet.add(n);
+          const list = questionToPages.get(n) || [];
+          if (!list.includes(p)) list.push(p);
+          questionToPages.set(n, list);
+        }
+      }
+    }
+
+    if (detectedQuestionNumSet.size === 0) {
+      const bareCandidateSet = new Set<number>();
+      const bareByPage = new Map<number, number[]>();
+      for (let p = 1; p <= maxPagesToProcess; p++) {
+        const txt = pageTexts.get(p) || '';
+        if (!txt) continue;
+        const nums = detectQuestionNumbersOnPage(txt, true);
         if (nums.length > 0) {
+          bareByPage.set(p, nums);
+          nums.forEach((n) => bareCandidateSet.add(n));
+        }
+      }
+      if (bareCandidateSet.size >= 3 && bareCandidateSet.has(1)) {
+        for (const [p, nums] of bareByPage.entries()) {
           pageQuestionNumbers.set(p, nums);
           for (const n of nums) {
             detectedQuestionNumSet.add(n);
@@ -883,63 +1316,97 @@ export async function extractTeacherQuizFromPdf(params: {
     }
 
     let resolvedLessonTitle = lessonTitle.trim().toUpperCase();
-    const extractedMap = new Map<number, TrackedExtractedQuestion>();
-    let sequentialCounter = 0;
+    const extractedList: TrackedExtractedQuestion[] = [];
+    let uidSeq = 0;
 
+    /**
+     * Hợp nhất thông minh KHÔNG BAO GIỜ XÓA NHẦM CÂU KHÁC:
+     * - Chỉ thay thế một câu đã có khi CHẮC CHẮN là cùng 1 câu (trùng nội dung đề bài, HOẶC đang ghép câu ngắt trang / khôi phục đúng số câu mục tiêu ở đúng vùng trang đó).
+     * - Nếu hai câu có nội dung đề bài KHÁC NHAU hoàn toàn -> LUÔN GIỮ CẢ HAI!
+     */
     const upsertTrackedQuestion = (
       incoming: TrackedExtractedQuestion,
-      isOverlapOrRecovery: boolean
+      mode: 'single_page' | 'boundary_stitch' | 'recovery',
+      targetedQNums: number[] = []
     ) => {
-      let targetKey = incoming.qNum;
-      const existing = extractedMap.get(targetKey);
-
-      if (!existing) {
-        extractedMap.set(targetKey, incoming);
-        if (targetKey > sequentialCounter) sequentialCounter = targetKey;
+      // 1. Tìm xem đã có câu nào trùng nội dung đề bài ở gần trang này chưa
+      const exactStemIdx = extractedList.findIndex(
+        (ex) =>
+          Math.abs(ex.pageNumber - incoming.pageNumber) <= 2 &&
+          areSimilarQuestionStems(ex.question.question, incoming.question.question)
+      );
+      if (exactStemIdx !== -1) {
+        const existing = extractedList[exactStemIdx];
+        if (
+          mode === 'boundary_stitch' ||
+          scoreQuestionCompleteness(incoming) >= scoreQuestionCompleteness(existing)
+        ) {
+          extractedList[exactStemIdx] = {
+            ...incoming,
+            pageNumber: Math.min(existing.pageNumber, incoming.pageNumber),
+            orderOnPage: existing.orderOnPage,
+          };
+        }
         return;
       }
 
-      // Kiểm tra xem có phải cùng 1 câu hỏi (do chồng trang hoặc trích xuất bổ sung) hay là câu khác bị trùng số đánh dấu
-      const normExisting = normalizeForSearch(existing.question.question).slice(0, 36);
-      const normIncoming = normalizeForSearch(incoming.question.question).slice(0, 36);
-      const sameStem = Boolean(normExisting && normIncoming && normExisting === normIncoming);
-      const nearPage = Math.abs(existing.pageNumber - incoming.pageNumber) <= 1;
-
-      if (isOverlapOrRecovery || sameStem || nearPage) {
-        if (scoreQuestionCompleteness(incoming) >= scoreQuestionCompleteness(existing)) {
-          extractedMap.set(targetKey, incoming);
+      // 2. Trong chế độ ghép ngắt trang hoặc khôi phục câu mục tiêu, cho phép thay thế đúng câu có cùng qNum đang bị thiếu đáp án
+      if (mode === 'boundary_stitch' || (mode === 'recovery' && targetedQNums.includes(incoming.qNum))) {
+        const sameNumIdx = extractedList.findIndex(
+          (ex) =>
+            ex.qNum === incoming.qNum &&
+            Math.abs(ex.pageNumber - incoming.pageNumber) <= 1
+        );
+        if (sameNumIdx !== -1) {
+          const existing = extractedList[sameNumIdx];
+          if (
+            mode === 'boundary_stitch' ||
+            existing.isIncompleteAtEnd ||
+            countFilledOptions(existing.question) < 4 ||
+            scoreQuestionCompleteness(incoming) > scoreQuestionCompleteness(existing)
+          ) {
+            extractedList[sameNumIdx] = {
+              ...incoming,
+              pageNumber: Math.min(existing.pageNumber, incoming.pageNumber),
+              orderOnPage: existing.orderOnPage,
+            };
+          }
+          return;
         }
-      } else {
-        // Câu hỏi hoàn toàn khác ở trang xa hơn nhưng số bị trùng (VD: PDF không đánh số) -> cấp số mới, tuyệt đối không ghi đè!
-        const nextUnused = Math.max(sequentialCounter, ...Array.from(extractedMap.keys())) + 1;
-        sequentialCounter = nextUnused;
-        extractedMap.set(nextUnused, { ...incoming, qNum: nextUnused });
       }
+
+      // 3. Câu hỏi hoàn toàn mới -> thêm vào danh sách, tuyệt đối không ghi đè mất câu khác!
+      extractedList.push(incoming);
     };
 
-    const parsePagesOnce = async (
-      pageNums: number[],
-      expectedNums: number[],
-      targetNums: number[],
-      isOverlapOrRecovery: boolean
-    ): Promise<{
+    const parsePagesOnce = async (options: {
+      pageNums: number[];
+      expectedNums: number[];
+      targetNums: number[];
+      mode: 'single_page' | 'boundary_stitch' | 'recovery';
+      useHigherPrecision?: boolean;
+    }): Promise<{
       ok: boolean;
       fatalAuthOrQuota?: boolean;
       isQuotaError?: boolean;
       isAuthError?: boolean;
       errorMessage?: string;
+      hasTopContinuationFragment: boolean;
       parsedItems: TrackedExtractedQuestion[];
     }> => {
+      const { pageNums, expectedNums, targetNums, mode, useHigherPrecision = false } = options;
       const batchCanvases = new Map<number, HTMLCanvasElement>();
       const batchPageImages: PdfPageImagePart[] = [];
       const batchTextChunks: string[] = [];
+      const batchImageRegions: DetectedPdfImageRegion[] = [];
+      const validPageSet = new Set<number>(pageNums);
 
       try {
         for (const p of pageNums) {
-          const hiResCanvas = await renderPdfPageToCanvas(pdfDoc, p, 1650);
+          const hiResCanvas = await renderPdfPageToCanvas(pdfDoc, p, 1800);
           if (hiResCanvas) {
             batchCanvases.set(p, hiResCanvas);
-            const sendB64 = canvasToScaledJpegBase64(hiResCanvas, 1120, 0.76);
+            const sendB64 = canvasToScaledJpegBase64(hiResCanvas, 1180, 0.78);
             if (sendB64) {
               batchPageImages.push({
                 pageNumber: p,
@@ -952,19 +1419,23 @@ export async function extractTeacherQuizFromPdf(params: {
           if (txt) {
             batchTextChunks.push(`=== TRANG PDF ${p}/${maxPagesToProcess} ===\n${txt}`);
           }
+          const regions = pageImageRegions.get(p);
+          if (regions && regions.length > 0) {
+            batchImageRegions.push(...regions);
+          }
         }
 
         if (batchPageImages.length === 0) {
-          return { ok: true, parsedItems: [] };
+          return { ok: true, hasTopContinuationFragment: false, parsedItems: [] };
         }
 
-        // Bảo vệ giới hạn body 4.5MB của Vercel Serverless Function (giữ < 1.9MB Base64 mỗi lượt)
+        // Bảo vệ giới hạn body 4.5MB của Vercel Serverless Function (giữ < 1.8MB Base64 mỗi lượt)
         const totalBase64Chars = batchPageImages.reduce((s, img) => s + img.data.length, 0);
-        if (totalBase64Chars > 1_900_000) {
+        if (totalBase64Chars > 1_800_000) {
           for (const img of batchPageImages) {
             const cv = batchCanvases.get(img.pageNumber);
             if (cv) {
-              const lighter = canvasToScaledJpegBase64(cv, 920, 0.66);
+              const lighter = canvasToScaledJpegBase64(cv, 960, 0.68);
               if (lighter) img.data = lighter;
             }
           }
@@ -985,6 +1456,9 @@ export async function extractTeacherQuizFromPdf(params: {
             answerKeyContext,
             expectedQuestionNumbers: expectedNums,
             targetQuestionNumbers: targetNums,
+            detectedImageRegions: batchImageRegions,
+            stitchBoundaryOnly: mode === 'boundary_stitch',
+            useHigherPrecision,
             apiKey: apiKey || undefined,
           }),
         });
@@ -1001,6 +1475,7 @@ export async function extractTeacherQuizFromPdf(params: {
               payload?.message ||
               payload?.error ||
               `Lỗi HTTP ${res.status} khi trích xuất trang ${pageNums.join(', ')}.`,
+            hasTopContinuationFragment: false,
             parsedItems: [],
           };
         }
@@ -1015,7 +1490,6 @@ export async function extractTeacherQuizFromPdf(params: {
 
         const parsedList = Array.isArray(payload.data?.questions) ? payload.data.questions : [];
         const minPage = Math.min(...pageNums);
-        const maxPage = Math.max(...pageNums);
         const parsedItems: TrackedExtractedQuestion[] = [];
 
         for (let i = 0; i < parsedList.length; i++) {
@@ -1027,17 +1501,24 @@ export async function extractTeacherQuizFromPdf(params: {
 
           let itemImgCount = 0;
 
-          // Cắt hình ảnh phần CÂU HỎI nếu có
+          // Cắt hình ảnh phần CÂU HỎI (ưu tiên tọa độ ảnh nhúng gốc PDF tuyệt đối chính xác!)
           let questionImageUrl: string | undefined = undefined;
-          const qImgBox: PdfImageBoxSpec | undefined = item?.questionImage;
-          if (qImgBox?.hasImage) {
-            const targetPageNum =
-              Number(qImgBox.pageNumber) >= minPage && Number(qImgBox.pageNumber) <= maxPage
-                ? Number(qImgBox.pageNumber)
-                : minPage;
-            const targetCanvas = batchCanvases.get(targetPageNum);
+          const resolvedQBox = resolveExactImageBoxForPage(
+            item?.questionImage,
+            batchImageRegions,
+            minPage,
+            validPageSet
+          );
+          if (resolvedQBox) {
+            const targetCanvas = batchCanvases.get(resolvedQBox.pageNumber);
             if (targetCanvas) {
-              const cropped = cropAndRefineImageFromCanvas(targetCanvas, qImgBox, 560, 0.8);
+              const cropped = cropAndRefineImageFromCanvas(
+                targetCanvas,
+                resolvedQBox.box,
+                600,
+                0.84,
+                resolvedQBox.isExactNativeRegion
+              );
               if (cropped) {
                 questionImageUrl = cropped;
                 itemImgCount++;
@@ -1045,20 +1526,27 @@ export async function extractTeacherQuizFromPdf(params: {
             }
           }
 
-          // Cắt hình ảnh từng ĐÁP ÁN A, B, C, D nếu có
+          // Cắt hình ảnh từng ĐÁP ÁN A, B, C, D (ưu tiên tọa độ ảnh nhúng gốc PDF tuyệt đối chính xác!)
           const rawOptBoxes: PdfImageBoxSpec[] = Array.isArray(item?.optionImages)
             ? item.optionImages
             : [];
           const optionImageUrls: (string | null)[] = [0, 1, 2, 3].map((optIdx) => {
-            const optBox = rawOptBoxes[optIdx];
-            if (!optBox?.hasImage) return null;
-            const targetPageNum =
-              Number(optBox.pageNumber) >= minPage && Number(optBox.pageNumber) <= maxPage
-                ? Number(optBox.pageNumber)
-                : minPage;
-            const targetCanvas = batchCanvases.get(targetPageNum);
+            const resolvedOptBox = resolveExactImageBoxForPage(
+              rawOptBoxes[optIdx],
+              batchImageRegions,
+              minPage,
+              validPageSet
+            );
+            if (!resolvedOptBox) return null;
+            const targetCanvas = batchCanvases.get(resolvedOptBox.pageNumber);
             if (!targetCanvas) return null;
-            const cropped = cropAndRefineImageFromCanvas(targetCanvas, optBox, 340, 0.78);
+            const cropped = cropAndRefineImageFromCanvas(
+              targetCanvas,
+              resolvedOptBox.box,
+              360,
+              0.82,
+              resolvedOptBox.isExactNativeRegion
+            );
             if (cropped) {
               itemImgCount++;
               return cropped;
@@ -1068,7 +1556,7 @@ export async function extractTeacherQuizFromPdf(params: {
 
           const hasAnyOptionImage = optionImageUrls.some(Boolean);
 
-          // Bỏ qua mục rác nếu không có cả chữ lẫn hình
+          // Bỏ qua mục rác nếu hoàn toàn không có cả chữ lẫn hình
           if (!qText && !questionImageUrl && !hasAnyOptionImage) continue;
 
           const exactVisualMode: import('../types').VisualDisplayMode =
@@ -1084,9 +1572,24 @@ export async function extractTeacherQuizFromPdf(params: {
           const resolvedQNum =
             Number.isInteger(rawQNum) && rawQNum >= 1 && rawQNum <= 500
               ? rawQNum
-              : sequentialCounter + 1;
+              : expectedNums[i] || extractedList.length + i + 1;
+
+          // Nếu đang trong chế độ recovery cho các câu mục tiêu cụ thể, bỏ qua các câu không liên quan trừ khi là câu mới chưa từng có
+          if (
+            mode === 'recovery' &&
+            targetNums.length > 0 &&
+            !targetNums.includes(resolvedQNum)
+          ) {
+            const alreadyExists = extractedList.some(
+              (ex) =>
+                ex.qNum === resolvedQNum ||
+                areSimilarQuestionStems(ex.question.question, qText)
+            );
+            if (alreadyExists) continue;
+          }
 
           const isAdv = Boolean(item?.isAdvanced);
+          const hasExplicitInlineAnswer = Boolean(item?.hasExplicitInlineAnswer);
           let validCorrectIdx =
             typeof item?.correctIndex === 'number' &&
             item.correctIndex >= 0 &&
@@ -1094,25 +1597,24 @@ export async function extractTeacherQuizFromPdf(params: {
               ? item.correctIndex
               : 0;
 
-          // Đối chiếu thêm với Bảng đáp án tổng hợp cuối file PDF (nếu có)
-          if (answerKeyMap.has(resolvedQNum) && typeof item?.correctIndex !== 'number') {
+          // Đối chiếu ưu tiên với Bảng đáp án tổng hợp cuối file PDF khi câu hỏi không ghi đáp án trực tiếp
+          if (answerKeyMap.has(resolvedQNum) && !hasExplicitInlineAnswer) {
             validCorrectIdx = answerKeyMap.get(resolvedQNum)!;
           }
 
-          const refPage =
-            qImgBox?.hasImage &&
-            Number(qImgBox.pageNumber) >= minPage &&
-            Number(qImgBox.pageNumber) <= maxPage
-              ? Number(qImgBox.pageNumber)
-              : minPage;
+          const refPage = pageNums.length === 1 ? pageNums[0] : resolvedQBox?.pageNumber || minPage;
+          uidSeq += 1;
 
           const tracked: TrackedExtractedQuestion = {
+            uid: `q-${uidSeq}`,
             qNum: resolvedQNum,
             pageNumber: refPage,
+            orderOnPage: i,
             isIncompleteAtEnd: Boolean(item?.isIncompleteAtEnd),
+            hasExplicitInlineAnswer,
             imageCount: itemImgCount,
             question: {
-              id: `pdf-q-${Date.now()}-${resolvedQNum}-${Math.floor(Math.random() * 1000)}`,
+              id: `pdf-q-${Date.now()}-${resolvedQNum}-${uidSeq}`,
               sourceType: 'pdf_import',
               question:
                 qText || `Quan sát hình ảnh và chọn đáp án đúng cho câu ${resolvedQNum}:`,
@@ -1136,10 +1638,14 @@ export async function extractTeacherQuizFromPdf(params: {
           };
 
           parsedItems.push(tracked);
-          upsertTrackedQuestion(tracked, isOverlapOrRecovery);
+          upsertTrackedQuestion(tracked, mode, targetNums);
         }
 
-        return { ok: true, parsedItems };
+        return {
+          ok: true,
+          hasTopContinuationFragment: Boolean(payload.data?.hasTopContinuationFragment),
+          parsedItems,
+        };
       } finally {
         batchCanvases.forEach((cv) => {
           cv.width = 1;
@@ -1148,166 +1654,292 @@ export async function extractTeacherQuizFromPdf(params: {
       }
     };
 
-    // Chia lô thông minh 2 trang/lượt để chạy nhanh, ổn định tuyệt đối trên Vercel Serverless Function & không bỏ sót câu hỏi
-    const BATCH_SIZE = 2;
-    let carryPrevPage: number | null = null;
+    // Bước 2: Trích xuất TỪNG TRANG ĐƠN LẺ (song song tối đa 2 trang/nhịp) để đảm bảo:
+    // - 100% hình ảnh cắt đúng trang, không bao giờ lệch trang
+    // - Phản hồi cực nhanh & không bao giờ bị timeout hay quá tải trên Vercel Serverless Function
+    const activePagesToScan: number[] = [];
+    for (let p = 1; p <= maxPagesToProcess; p++) {
+      const txt = pageTexts.get(p) || '';
+      if (isAnswerKeyOnlyPage(txt)) continue;
+      activePagesToScan.push(p);
+    }
 
-    for (let startPage = 1; startPage <= maxPagesToProcess; startPage += BATCH_SIZE) {
-      const endPage = Math.min(maxPagesToProcess, startPage + BATCH_SIZE - 1);
-      const batchPageNums: number[] = [];
-      if (carryPrevPage !== null && carryPrevPage === startPage - 1) {
-        batchPageNums.push(carryPrevPage);
-      }
-      for (let p = startPage; p <= endPage; p++) {
-        batchPageNums.push(p);
-      }
-      const hadOverlap = carryPrevPage !== null;
-      carryPrevPage = null;
+    const pageSummaryMap = new Map<
+      number,
+      { parsedItems: TrackedExtractedQuestion[]; hasTopContinuationFragment: boolean }
+    >();
 
-      const expectedNums = Array.from(
-        new Set(batchPageNums.flatMap((p) => pageQuestionNumbers.get(p) || []))
-      ).sort((a, b) => a - b);
+    const expectedTotalHint = Math.max(allDetectedQuestionNums.length, answerKeyMap.size);
+    const CONCURRENCY = 2;
 
-      const detectedSummary =
-        allDetectedQuestionNums.length > 0
-          ? ` • Đã trích xuất ${extractedMap.size}/${allDetectedQuestionNums.length} câu`
-          : extractedMap.size > 0
-          ? ` • Đã trích xuất ${extractedMap.size} câu`
+    for (let idx = 0; idx < activePagesToScan.length; idx += CONCURRENCY) {
+      const chunk = activePagesToScan.slice(idx, idx + CONCURRENCY);
+      const countSummary =
+        expectedTotalHint > 0
+          ? ` • Đã đọc ${extractedList.length}/${expectedTotalHint} câu`
+          : extractedList.length > 0
+          ? ` • Đã đọc ${extractedList.length} câu`
           : '';
-
       onStatusUpdate?.(
-        `Đang trích xuất văn bản & hình ảnh câu hỏi/đáp án (Trang ${startPage}–${endPage}/${maxPagesToProcess}${detectedSummary})...`
+        `Đang trích xuất chính xác văn bản & hình ảnh Trang ${chunk.join(', ')}/${maxPagesToProcess}${countSummary}...`
       );
 
-      let batchResult = await parsePagesOnce(batchPageNums, expectedNums, [], hadOverlap);
-
-      if (!batchResult.ok) {
-        if (batchResult.fatalAuthOrQuota) {
-          return {
-            success: false,
-            isQuotaError: batchResult.isQuotaError,
-            isAuthError: batchResult.isAuthError,
-            message: batchResult.errorMessage,
-          };
-        }
-
-        // Nếu lô nhiều trang gặp lỗi tạm thời/timeout trên Vercel -> tự động thử lại TỪNG TRANG LẺ để không bao giờ mất dữ liệu!
-        if (batchPageNums.length > 1) {
-          let anySingleOk = false;
-          for (const singleP of batchPageNums) {
-            onStatusUpdate?.(
-              `Đang trích xuất chi tiết riêng Trang ${singleP}/${maxPagesToProcess} để đảm bảo đủ 100% câu hỏi...`
-            );
-            const singleExpected = pageQuestionNumbers.get(singleP) || [];
-            const singleRes = await parsePagesOnce([singleP], singleExpected, [], true);
-            if (singleRes.fatalAuthOrQuota) {
-              return {
-                success: false,
-                isQuotaError: singleRes.isQuotaError,
-                isAuthError: singleRes.isAuthError,
-                message: singleRes.errorMessage,
-              };
-            }
-            if (singleRes.ok) {
-              anySingleOk = true;
-              batchResult = singleRes;
-            }
+      const results = await Promise.all(
+        chunk.map(async (p) => {
+          const singleExpected = pageQuestionNumbers.get(p) || [];
+          let res = await parsePagesOnce({
+            pageNums: [p],
+            expectedNums: singleExpected,
+            targetNums: [],
+            mode: 'single_page',
+            useHigherPrecision: false,
+          });
+          // Nếu lỗi tạm thời (không phải lỗi Quota/Auth) -> tự động thử lại trang đó 1 lần ở chế độ độ chính xác cao
+          if (!res.ok && !res.fatalAuthOrQuota) {
+            res = await parsePagesOnce({
+              pageNums: [p],
+              expectedNums: singleExpected,
+              targetNums: [],
+              mode: 'single_page',
+              useHigherPrecision: true,
+            });
           }
-          if (!anySingleOk) {
+          return { page: p, res };
+        })
+      );
+
+      for (const { page, res } of results) {
+        if (!res.ok) {
+          if (res.fatalAuthOrQuota) {
             return {
               success: false,
-              message:
-                batchResult.errorMessage ||
-                `Không thể trích xuất trang ${startPage}–${endPage} từ file PDF bộ câu hỏi.`,
+              isQuotaError: res.isQuotaError,
+              isAuthError: res.isAuthError,
+              message: res.errorMessage,
             };
           }
-        } else {
           return {
             success: false,
             message:
-              batchResult.errorMessage ||
-              `Không thể trích xuất trang ${startPage} từ file PDF bộ câu hỏi.`,
+              res.errorMessage ||
+              `Không thể trích xuất trang ${page} từ file PDF bộ câu hỏi. Vui lòng thử lại!`,
+          };
+        }
+        pageSummaryMap.set(page, {
+          parsedItems: res.parsedItems,
+          hasTopContinuationFragment: res.hasTopContinuationFragment,
+        });
+      }
+    }
+
+    // Bước 3: Tự động GHÉP NỐI CHÍNH XÁC mọi câu hỏi bị ngắt nửa chừng qua ranh giới 2 trang liên tiếp
+    for (let i = 0; i < activePagesToScan.length - 1; i++) {
+      const p = activePagesToScan[i];
+      const nextP = activePagesToScan[i + 1];
+      if (nextP !== p + 1) continue;
+
+      const curInfo = pageSummaryMap.get(p);
+      const nextInfo = pageSummaryMap.get(nextP);
+      const lastItemOnP = curInfo?.parsedItems[curInfo.parsedItems.length - 1];
+      const lastItemIncomplete =
+        Boolean(lastItemOnP) &&
+        (lastItemOnP!.isIncompleteAtEnd || countFilledOptions(lastItemOnP!.question) < 4);
+      const nextHasContinuation =
+        Boolean(nextInfo?.hasTopContinuationFragment) ||
+        pageStartsWithContinuation(pageTexts.get(nextP) || '');
+
+      if (lastItemIncomplete || nextHasContinuation) {
+        const targetStitchNums = lastItemOnP ? [lastItemOnP.qNum] : [];
+        onStatusUpdate?.(
+          `Đang ghép hoàn chỉnh câu hỏi bị ngắt trang giữa Trang ${p} và Trang ${nextP}${
+            targetStitchNums.length > 0 ? ` (Câu ${targetStitchNums.join(', ')})` : ''
+          }...`
+        );
+        const stitchRes = await parsePagesOnce({
+          pageNums: [p, nextP],
+          expectedNums: targetStitchNums,
+          targetNums: targetStitchNums,
+          mode: 'boundary_stitch',
+          useHigherPrecision: true,
+        });
+        if (stitchRes.fatalAuthOrQuota) {
+          return {
+            success: false,
+            isQuotaError: stitchRes.isQuotaError,
+            isAuthError: stitchRes.isAuthError,
+            message: stitchRes.errorMessage,
           };
         }
       }
+    }
 
-      // Kiểm tra xem có câu hỏi nào bị ngắt nửa chừng giữa trang endPage và endPage + 1 không
-      if (endPage < maxPagesToProcess) {
-        const lastItem = batchResult.parsedItems[batchResult.parsedItems.length - 1];
-        const lastItemMissingOptions =
-          Boolean(lastItem) &&
-          lastItem.question.options.filter(
-            (o, idx) => Boolean(o.trim()) || Boolean(lastItem.question.optionImageUrls?.[idx])
-          ).length < 3;
-        const nextPageContinues = pageStartsWithContinuation(pageTexts.get(endPage + 1) || '');
-        if (lastItem?.isIncompleteAtEnd || lastItemMissingOptions || nextPageContinues) {
-          carryPrevPage = endPage;
-        }
+    // Bước 4: HẬU KIỂM ZERO-DROP TOÀN DIỆN (Kiểm tra từng trang + bảng đáp án + dãy số thứ tự liên tục)
+    const expectedFullSet = new Set<number>([
+      ...allDetectedQuestionNums,
+      ...Array.from(answerKeyMap.keys()),
+    ]);
+
+    const extractedNumsSorted = Array.from(
+      new Set(extractedList.map((item) => item.qNum))
+    ).sort((a, b) => a - b);
+
+    const maxKnownNum = Math.max(
+      0,
+      ...(expectedFullSet.size > 0 ? Array.from(expectedFullSet) : [0]),
+      ...(extractedNumsSorted.length > 0 ? extractedNumsSorted : [0])
+    );
+    const minKnownNum = Math.min(
+      ...(expectedFullSet.size > 0 ? Array.from(expectedFullSet) : [999]),
+      ...(extractedNumsSorted.length > 0 ? extractedNumsSorted : [999])
+    );
+
+    // Nếu đề đánh số liên tục bắt đầu từ 1 (VD: 1..16 hoặc 1..20) -> kiểm tra toàn bộ mọi số từ 1 đến maxKnownNum
+    if (minKnownNum === 1 && maxKnownNum >= 2 && maxKnownNum <= 120) {
+      for (let n = 1; n <= maxKnownNum; n++) {
+        expectedFullSet.add(n);
       }
     }
 
-    // BƯỚC KIỂM ĐẾM & TRÍCH XUẤT BỔ SUNG ZERO-DROP:
-    // Kiểm tra xem có bất kỳ câu hỏi nào bị sót hoặc thiếu đáp án so với danh sách câu hỏi trong PDF hay không
-    const expectedFullSet = new Set<number>(allDetectedQuestionNums);
-    const extractedNumsSorted = Array.from(extractedMap.keys()).sort((a, b) => a - b);
-    if (extractedNumsSorted.length > 0) {
-      const minFound = extractedNumsSorted[0];
-      const maxFound = extractedNumsSorted[extractedNumsSorted.length - 1];
-      // Nếu file PDF đánh số liên tục (VD: 1..20) thì kiểm tra mọi lỗ hổng giữa minFound và maxFound
-      if (minFound === 1 && maxFound <= 100 && maxFound - extractedNumsSorted.length <= 15) {
-        for (let n = 1; n <= maxFound; n++) {
-          expectedFullSet.add(n);
-        }
-      }
-    }
+    const findBestExtractedByNum = (num: number): TrackedExtractedQuestion | undefined => {
+      const matches = extractedList.filter((item) => item.qNum === num);
+      if (matches.length === 0) return undefined;
+      return matches.sort(
+        (a, b) => scoreQuestionCompleteness(b) - scoreQuestionCompleteness(a)
+      )[0];
+    };
 
     const missingOrIncompleteNums = Array.from(expectedFullSet)
       .sort((a, b) => a - b)
       .filter((num) => {
-        const existing = extractedMap.get(num);
+        const existing = findBestExtractedByNum(num);
         if (!existing) return true;
-        const filledOpts = existing.question.options.filter(
-          (o, idx) => Boolean(o.trim()) || Boolean(existing.question.optionImageUrls?.[idx])
-        ).length;
-        return existing.isIncompleteAtEnd || filledOpts < 2;
+        return existing.isIncompleteAtEnd || countFilledOptions(existing.question) < 4;
       });
 
-    if (missingOrIncompleteNums.length > 0 && missingOrIncompleteNums.length <= 20) {
-      // Nhóm các câu hỏi còn thiếu theo trang PDF chứa chúng để trích xuất bổ sung siêu chính xác
-      const pageToMissingNums = new Map<number, number[]>();
-      for (const mNum of missingOrIncompleteNums) {
-        let targetPage = questionToPages.get(mNum)?.[0];
-        if (!targetPage) {
-          // Ước lượng trang dựa trên câu liền trước / liền sau
-          const prevExisting = extractedMap.get(mNum - 1);
-          const nextExisting = extractedMap.get(mNum + 1);
-          targetPage = prevExisting?.pageNumber || nextExisting?.pageNumber || 1;
-        }
-        const list = pageToMissingNums.get(targetPage) || [];
-        list.push(mNum);
-        pageToMissingNums.set(targetPage, list);
-      }
+    // Kiểm tra thêm các trang có nội dung văn bản/hình ảnh rõ ràng nhưng lại trích xuất được 0 câu (hoặc ít hơn số câu phát hiện trên trang)
+    const underExtractedPages = new Set<number>();
+    for (const p of activePagesToScan) {
+      const detectedOnP = pageQuestionNumbers.get(p) || [];
+      const extractedOnP = extractedList.filter((item) => item.pageNumber === p);
+      const txtLen = (pageTexts.get(p) || '').length;
+      const imgCountOnP = (pageImageRegions.get(p) || []).length;
 
-      for (const [targetPage, numsOnPage] of pageToMissingNums.entries()) {
-        const recoveryPages =
-          targetPage < maxPagesToProcess ? [targetPage, targetPage + 1] : [targetPage];
-        onStatusUpdate?.(
-          `Đang trích xuất bổ sung ${numsOnPage.length} câu hỏi (Câu ${numsOnPage.join(', ')}) từ Trang ${recoveryPages.join('–')} để đảm bảo đủ 100% không bỏ sót...`
-        );
-        const recRes = await parsePagesOnce(recoveryPages, numsOnPage, numsOnPage, true);
-        if (recRes.fatalAuthOrQuota) {
-          return {
-            success: false,
-            isQuotaError: recRes.isQuotaError,
-            isAuthError: recRes.isAuthError,
-            message: recRes.errorMessage,
-          };
+      if (detectedOnP.length > 0 && extractedOnP.length < detectedOnP.length) {
+        underExtractedPages.add(p);
+      } else if (extractedOnP.length === 0 && (txtLen >= 90 || imgCountOnP >= 1)) {
+        // Bỏ qua trang bìa/hướng dẫn đầu tiên nếu trang 1 không có câu nào nhưng trang 2 có Câu 1
+        const page2HasQ1 = (pageQuestionNumbers.get(2) || []).includes(1);
+        if (!(p === 1 && page2HasQ1)) {
+          underExtractedPages.add(p);
         }
       }
     }
 
-    const finalTrackedList = Array.from(extractedMap.values()).sort((a, b) => a.qNum - b.qNum);
-    const allExtractedQuestions = finalTrackedList.map((entry) => entry.question);
+    // Gom nhóm mọi câu còn thiếu / chưa hoàn chỉnh theo đúng trang PDF chứa chúng để quét bổ sung bằng ThinkingLevel.MEDIUM
+    const pageToMissingNums = new Map<number, number[]>();
+    for (const mNum of missingOrIncompleteNums.slice(0, 24)) {
+      let candidatePages = questionToPages.get(mNum) ? [...questionToPages.get(mNum)!] : [];
+      if (candidatePages.length === 0) {
+        const prevEx = findBestExtractedByNum(mNum - 1);
+        const nextEx = findBestExtractedByNum(mNum + 1);
+        if (prevEx && nextEx) {
+          for (let pg = prevEx.pageNumber; pg <= Math.min(nextEx.pageNumber, prevEx.pageNumber + 2); pg++) {
+            if (!candidatePages.includes(pg)) candidatePages.push(pg);
+          }
+        } else if (prevEx) {
+          candidatePages.push(prevEx.pageNumber);
+          if (prevEx.pageNumber + 1 <= maxPagesToProcess) {
+            candidatePages.push(prevEx.pageNumber + 1);
+          }
+        } else if (nextEx) {
+          candidatePages.push(Math.max(1, nextEx.pageNumber - 1));
+          if (!candidatePages.includes(nextEx.pageNumber)) {
+            candidatePages.push(nextEx.pageNumber);
+          }
+        } else {
+          // Trường hợp thiếu các câu cuối file (VD: Câu 15, 16) -> quét từ trang cuối cùng đã trích xuất đến hết file
+          const lastExtractedPage =
+            extractedList.length > 0
+              ? Math.max(...extractedList.map((e) => e.pageNumber))
+              : activePagesToScan[activePagesToScan.length - 1] || 1;
+          for (let pg = lastExtractedPage; pg <= maxPagesToProcess; pg++) {
+            if (activePagesToScan.includes(pg)) candidatePages.push(pg);
+          }
+        }
+      }
+
+      const primaryPage = candidatePages[0] || 1;
+      const list = pageToMissingNums.get(primaryPage) || [];
+      if (!list.includes(mNum)) list.push(mNum);
+      pageToMissingNums.set(primaryPage, list);
+    }
+
+    for (const up of underExtractedPages) {
+      if (!pageToMissingNums.has(up)) {
+        const missingOnUp = (pageQuestionNumbers.get(up) || []).filter(
+          (n) => !findBestExtractedByNum(n)
+        );
+        pageToMissingNums.set(up, missingOnUp);
+      }
+    }
+
+    // Thực thi trích xuất bổ sung độ chính xác cao (ThinkingLevel.MEDIUM) cho từng trang còn thiếu
+    const recoveryPagesSorted = Array.from(pageToMissingNums.keys()).sort((a, b) => a - b);
+    for (const targetPage of recoveryPagesSorted) {
+      const numsOnPage = pageToMissingNums.get(targetPage) || [];
+      const needsNextPage =
+        targetPage < maxPagesToProcess &&
+        activePagesToScan.includes(targetPage + 1) &&
+        (numsOnPage.length > 0 || pageStartsWithContinuation(pageTexts.get(targetPage + 1) || ''));
+      const recoveryPageBatch = needsNextPage ? [targetPage, targetPage + 1] : [targetPage];
+
+      onStatusUpdate?.(
+        numsOnPage.length > 0
+          ? `Đang hậu kiểm & trích xuất bổ sung độ chính xác cao (Câu ${numsOnPage.join(', ')}) tại Trang ${recoveryPageBatch.join('–')}...`
+          : `Đang hậu kiểm kỹ Trang ${recoveryPageBatch.join('–')} để bảo đảm 100% không sót câu hỏi...`
+      );
+
+      const recRes = await parsePagesOnce({
+        pageNums: recoveryPageBatch,
+        expectedNums:
+          numsOnPage.length > 0 ? numsOnPage : pageQuestionNumbers.get(targetPage) || [],
+        targetNums: numsOnPage,
+        mode: 'recovery',
+        useHigherPrecision: true,
+      });
+
+      if (recRes.fatalAuthOrQuota) {
+        return {
+          success: false,
+          isQuotaError: recRes.isQuotaError,
+          isAuthError: recRes.isAuthError,
+          message: recRes.errorMessage,
+        };
+      }
+    }
+
+    // Bước 5: Sắp xếp ổn định theo đúng thứ tự đề thi gốc & đối chiếu lần cuối với Bảng đáp án
+    const uniqueQNumsCount = new Set(extractedList.map((e) => e.qNum)).size;
+    const hasUniqueNumbering = uniqueQNumsCount === extractedList.length;
+
+    const finalTrackedList = [...extractedList].sort((a, b) => {
+      if (hasUniqueNumbering) {
+        return a.qNum - b.qNum;
+      }
+      if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
+      return a.orderOnPage - b.orderOnPage;
+    });
+
+    const allExtractedQuestions = finalTrackedList.map((entry) => {
+      if (answerKeyMap.has(entry.qNum) && !entry.hasExplicitInlineAnswer) {
+        return {
+          ...entry.question,
+          correctIndex: answerKeyMap.get(entry.qNum)!,
+        };
+      }
+      return entry.question;
+    });
+
     const totalExtractedImageCount = finalTrackedList.reduce(
       (sum, entry) => sum + entry.imageCount,
       0
@@ -1321,12 +1953,16 @@ export async function extractTeacherQuizFromPdf(params: {
       };
     }
 
+    const detectedQuestionCount =
+      expectedFullSet.size > 0 ? expectedFullSet.size : allExtractedQuestions.length;
+
     return {
       success: true,
       resolvedLessonTitle: resolvedLessonTitle || lessonTitle.trim().toUpperCase(),
       questions: allExtractedQuestions,
       totalPages: maxPagesToProcess,
       extractedImageCount: totalExtractedImageCount,
+      detectedQuestionCount,
     };
   } catch (err: any) {
     console.error('extractTeacherQuizFromPdf failed:', err);

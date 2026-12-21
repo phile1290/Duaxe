@@ -170,6 +170,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     source: 'pdf_import' | 'ai';
     extractedImageCount?: number;
     totalPages?: number;
+    detectedQuestionCount?: number;
   } | null>(null);
 
   // Tóm tắt nội dung bài học (Đặt ngay phía trên nút Bắt đầu trò chơi)
@@ -1113,6 +1114,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
             source: 'pdf_import',
             extractedImageCount: res.extractedImageCount || 0,
             totalPages: res.totalPages,
+            detectedQuestionCount: res.detectedQuestionCount,
           });
           setPendingConfig({
             ...setupConfig,
@@ -1122,7 +1124,7 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
             lessonSummary: lessonSummary || undefined,
           });
           showToast(
-            `Đã trích xuất thành công ${finalQuestions.length} câu hỏi và ${res.extractedImageCount || 0} hình ảnh minh họa từ file PDF!`,
+            `Đã trích xuất đầy đủ ${finalQuestions.length} câu hỏi và ${res.extractedImageCount || 0} hình ảnh minh họa từ file PDF (${res.totalPages || 1} trang)!`,
             'success'
           );
         } else {
@@ -1613,10 +1615,17 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                     {previewMeta?.source === 'pdf_import' && (
-                      <span className="bg-emerald-600/90 border border-emerald-300/60 text-white px-2 py-0.5 rounded-lg font-black flex items-center gap-1">
-                        <ImageIcon className="w-3 h-3" />
-                        <span>{previewMeta.extractedImageCount || 0} hình ảnh trích xuất</span>
-                      </span>
+                      <>
+                        {previewMeta.detectedQuestionCount ? (
+                          <span className="bg-sky-600/90 border border-sky-300/60 text-white px-2 py-0.5 rounded-lg font-black">
+                            ✓ Khớp {previewQuestions.length}/{Math.max(previewQuestions.length, previewMeta.detectedQuestionCount)} câu
+                          </span>
+                        ) : null}
+                        <span className="bg-emerald-600/90 border border-emerald-300/60 text-white px-2 py-0.5 rounded-lg font-black flex items-center gap-1">
+                          <ImageIcon className="w-3 h-3" />
+                          <span>{previewMeta.extractedImageCount || 0} hình ảnh trích xuất</span>
+                        </span>
+                      </>
                     )}
                     {previewQuestions.some((q) => q.isAdvanced || q.difficulty === 'nang_cao') && (
                       <span className="bg-purple-600/90 border border-purple-300/60 text-white px-2 py-0.5 rounded-lg font-black">
