@@ -1219,6 +1219,7 @@ QUY TẮC BẮT BUỘC TUYỆT ĐỐI:
    - Quét thật cẩn thận từ mép trên cùng (y=0) đến sát mép dưới cùng (y=1000) của MỌI trang PDF đính kèm.
    - Xuất ĐẦY ĐỦ 100% các câu hỏi trắc nghiệm có trên trang theo đúng thứ tự xuất hiện từ trên xuống dưới.
    - TUYỆT ĐỐI KHÔNG dừng sớm, KHÔNG gom gộp 2 câu thành 1, KHÔNG bỏ sót câu nằm sát mép trên hay sát mép dưới trang giấy.
+   - TUYỆT ĐỐI KHÔNG tự ý bỏ qua hoặc gộp câu hỏi KỂ CẢ KHI hai câu hỏi có nội dung đề bài hoặc đáp án giống nhau/gần giống nhau ở các số thứ tự khác nhau (ví dụ Câu 2 và Câu 6, hoặc Câu 9 và Câu 14 giống nhau). File PDF có bao nhiêu câu hỏi thì PHẢI xuất đủ 100% bấy nhiêu câu theo đúng số thứ tự gốc, KHÔNG thêm bớt hay tự ý sửa câu chữ so với file gốc!
    - ĐẶC BIỆT VỀ NGẮT TRANG:
      + Nếu ở ĐẦU trang (phía trên câu hỏi đầu tiên có tiêu đề "Câu N...") có phần đáp án/hình ảnh/đáp án đúng/giải thích còn dang dở rơi từ trang trước sang -> đặt "hasTopContinuationFragment": true (và KHÔNG tự bịa đề bài mới cho mảnh rơi đó trong lượt đọc 1 trang đơn lẻ). Nếu đầu trang bắt đầu gọn gàng từ tiêu đề đề hoặc từ một câu hỏi mới -> đặt "hasTopContinuationFragment": false.
      + Nếu một câu hỏi nằm ở CUỐI trang nhưng bị ngắt trang (mới có đề bài hoặc mới có 1–3 đáp án, các đáp án còn lại sang trang sau) -> VẪN PHẢI XUẤT câu đó và đặt "isIncompleteAtEnd": true. Nếu câu hỏi đã đủ trọn vẹn 4 đáp án A, B, C, D -> đặt "isIncompleteAtEnd": false.

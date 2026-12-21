@@ -364,7 +364,6 @@ export function normalizeQuestionVisuals(
     excludeQuestionTexts.map((t) => normalizeQuestionFingerprint(t)).filter(Boolean)
   );
   const seenCorrectAnswerPairs = new Set<string>();
-  const seenPdfExactSignatures = new Set<string>();
   const uniqueQuestions: Question[] = [];
 
   for (const q of questions) {
@@ -374,30 +373,14 @@ export function normalizeQuestionVisuals(
       Boolean(q.optionImageUrls?.some((u) => isSafeRasterImageDataUrl(u)));
 
     if (isPdfItem) {
-      const fp = normalizeQuestionFingerprint(q.question);
+      // TUYỆT ĐỐI BẢO TOÀN 100% TẤT CẢ CÂU HỎI TỪ FILE PDF CỦA GIÁO VIÊN:
+      // Không bao giờ gộp hay xóa bỏ câu hỏi kể cả khi 2 câu hỏi ở 2 số thứ tự khác nhau có đề bài/đáp án giống nhau!
+      const hasAnyText = Boolean(String(q.question || '').trim());
       const hasAnyVisual =
         isSafeRasterImageDataUrl(q.questionImageUrl) ||
         Boolean(q.optionImageUrls?.some((u) => isSafeRasterImageDataUrl(u)));
-      if (!fp && !hasAnyVisual) continue;
+      if (!hasAnyText && !hasAnyVisual) continue;
 
-      // Chỉ loại bỏ nếu trùng tuyệt đối 100% (cùng nội dung câu hỏi + cùng cả 4 đáp án + cùng chữ ký hình ảnh)
-      const imgFingerprint = (u?: string | null) => {
-        if (!u) return '';
-        const mid = Math.floor(u.length / 2);
-        return `${u.length}:${u.slice(24, 56)}:${u.slice(mid, mid + 32)}:${u.slice(-32)}`;
-      };
-      const optsSig = Array.isArray(q.options)
-        ? q.options.map((o) => normalizeQuestionFingerprint(stripOptionPrefix(String(o || '')))).join('|')
-        : '';
-      const qImgSig = imgFingerprint(q.questionImageUrl);
-      const optImgSig = Array.isArray(q.optionImageUrls)
-        ? q.optionImageUrls.map((u) => imgFingerprint(u)).join('|')
-        : '';
-      const exactPdfSig = `${fp}__${optsSig}__${qImgSig}__${optImgSig}`;
-      if (exactPdfSig && seenPdfExactSignatures.has(exactPdfSig)) {
-        continue;
-      }
-      if (exactPdfSig) seenPdfExactSignatures.add(exactPdfSig);
       uniqueQuestions.push(q);
       continue;
     }
