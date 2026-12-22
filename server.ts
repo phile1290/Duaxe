@@ -588,7 +588,100 @@ function parseRetryDelaySecondsServer(raw: string): number | null {
   return null;
 }
 
-function analyzeServerGeminiError(errOrMsg: any): {
+function buildMaskedKeyLabel(customKey: string, hasServerFallback: boolean): string {
+  const clean = String(customKey || '').trim();
+  if (clean) {
+    return clean.length >= 8 ? `khóa cá nhân ...${clean.slice(-4)}` : 'khóa cá nhân';
+  }
+  return hasServerFallback ? 'khóa mặc định máy chủ' : '';
+}
+
+function collectRawGeminiErrorText(errOrMsg: any): string {
+  if (typeof errOrMsg === 'string') return errOrMsg;
+  if (!errOrMsg || typeof errOrMsg !== 'object') return String(errOrMsg || '');
+
+  const pieces: string[] = [];
+  const pushSafe = (val: any) => {
+    if (val === null || val === undefined) return;
+    if (typeof val === 'string') {
+      if (val.trim()) pieces.push(val);
+      return;
+    }
+    if (typeof val === 'number' || typeof val === 'boolean') {
+      pieces.push(String(val));
+      return;
+    }
+    try {
+      const serialized = JSON.stringify(val);
+      if (serialized && serialized !== '{}' && serialized !== '[]') {
+        pieces.push(serialized);
+      }
+    } catch {
+      const fallback = String(val);
+      if (fallback && fallback !== '[object Object]') pieces.push(fallback);
+    }
+  };
+
+  pushSafe(errOrMsg.message);
+  if (errOrMsg.error && typeof errOrMsg.error === 'object') {
+    pushSafe(errOrMsg.error.message);
+    pushSafe(errOrMsg.error.status);
+    pushSafe(errOrMsg.error.code);
+    pushSafe(errOrMsg.error.details);
+  }
+  pushSafe(errOrMsg.error);
+  pushSafe(errOrMsg.status);
+  pushSafe(errOrMsg.code);
+  pushSafe(errOrMsg.details);
+  if (errOrMsg.cause) {
+    if (typeof errOrMsg.cause === 'object' && errOrMsg.cause.message) {
+      pushSafe(errOrMsg.cause.message);
+    }
+    pushSafe(errOrMsg.cause);
+  }
+
+  if (pieces.length === 0) {
+    pushSafe(errOrMsg);
+  }
+
+  return pieces.join(' | ');
+}
+
+function extractShortQuotaDiagnostic(rawStr: string): string {
+  if (!rawStr) return '';
+  const parts: string[] = [];
+  const pushUnique = (val: string) => {
+    const clean = val.trim();
+    if (clean && !parts.includes(clean)) parts.push(clean);
+  };
+
+  const metricMatch =
+    rawStr.match(/metric:\s*([a-zA-Z0-9_./-]+)/i) ||
+    rawStr.match(/quotaMetric["']?\s*[:=]\s*["']?([a-zA-Z0-9_./-]+)/i);
+  if (metricMatch) {
+    const shortMetric = metricMatch[1].split('/').pop() || metricMatch[1];
+    pushUnique(shortMetric);
+  }
+
+  const limitMatch =
+    rawStr.match(/\blimit:\s*(\d+)/i) ||
+    rawStr.match(/(?:quota_limit_value|quotaValue)["']?\s*[:=]\s*["']?(\d+)/i);
+  if (limitMatch) {
+    pushUnique(`limit=${limitMatch[1]}`);
+  }
+
+  const quotaIdMatch = rawStr.match(/quotaId["']?\s*[:=]\s*["']?([A-Za-z0-9_-]+)/i);
+  if (quotaIdMatch) {
+    pushUnique(quotaIdMatch[1]);
+  }
+
+  return parts.length > 0 ? ` [${parts.slice(0, 3).join(' • ')}]` : '';
+}
+
+function analyzeServerGeminiError(
+  errOrMsg: any,
+  keySourceLabel = ''
+): {
   isQuotaError: boolean;
   isRateLimit: boolean;
   isHardQuotaExhausted: boolean;
@@ -596,12 +689,9 @@ function analyzeServerGeminiError(errOrMsg: any): {
   isAuthError: boolean;
   message: string;
 } {
-  const raw =
-    typeof errOrMsg === 'string'
-      ? errOrMsg
-      : errOrMsg?.message || errOrMsg?.error || JSON.stringify(errOrMsg || '');
-  const rawStr = String(raw || '');
+  const rawStr = collectRawGeminiErrorText(errOrMsg);
   const lower = rawStr.toLowerCase();
+  const keyTag = keySourceLabel ? ` (${keySourceLabel})` : '';
 
   const isQuotaError =
     lower.includes('429') ||
@@ -614,26 +704,28 @@ function analyzeServerGeminiError(errOrMsg: any): {
 
   if (isQuotaError) {
     const parsedRetry = parseRetryDelaySecondsServer(rawStr);
+    const diagTag = extractShortQuotaDiagnostic(rawStr);
     const isZeroLimit =
       /\blimit:\s*0\b/i.test(rawStr) ||
-      lower.includes('quota_limit_value":"0"') ||
-      lower.includes('quota_limit_value": "0"');
+      /quota_limit_value["']?\s*[:=]\s*["']?0\b/i.test(rawStr) ||
+      /quotaValue["']?\s*[:=]\s*["']?0\b/i.test(rawStr) ||
+      /"limit"\s*:\s*["']?0\b/i.test(rawStr);
     const isDailyLimit =
       lower.includes('perday') ||
       lower.includes('per_day') ||
       lower.includes('requestsperday') ||
       lower.includes('daily limit') ||
-      lower.includes('generate_requests_per_model_per_day');
-    const isPerMinuteLimit =
+      lower.includes('generate_requests_per_model_per_day') ||
+      lower.includes('requests_per_day');
+    const isExplicitPerMinute =
       lower.includes('perminute') ||
       lower.includes('per_minute') ||
       lower.includes('requestsperminute') ||
       lower.includes('tokensperminute') ||
-      lower.includes('rate limit') ||
-      lower.includes('too many requests') ||
-      parsedRetry !== null;
+      lower.includes('input_token_count');
 
-    const isHardQuotaExhausted = isZeroLimit || (isDailyLimit && !isPerMinuteLimit);
+    // QUAN TRỌNG: Không để "Please retry in Xs" (Google luôn kèm trong mọi 429) ghi đè lỗi hết hạn mức NGÀY (PerDay) hay Limit: 0!
+    const isHardQuotaExhausted = isZeroLimit || (isDailyLimit && !isExplicitPerMinute);
     const isRateLimit = !isHardQuotaExhausted;
     const retryAfterSeconds = parsedRetry ?? (isRateLimit ? 15 : 0);
 
@@ -644,8 +736,7 @@ function analyzeServerGeminiError(errOrMsg: any): {
         isHardQuotaExhausted: true,
         retryAfterSeconds: 0,
         isAuthError: false,
-        message:
-          '⚠️ KHÓA GEMINI API CÓ HẠN MỨC = 0 (Limit: 0 / 429): Dự án Google Cloud chứa khóa API này hiện chưa được cấp hạn mức miễn phí cho model gemini-3-flash-preview (thường gặp khi tạo key trên tài khoản/dự án mới chưa bật Free Tier hoặc bị hạn chế vùng). Hãy tạo API Key ở một tài khoản/dự án Google AI Studio mới hoặc bật Billing, rồi nhập vào mục "Cài Đặt API Key"!',
+        message: `⚠️ KHÓA GEMINI API CÓ HẠN MỨC = 0${keyTag}${diagTag}: Dự án Google Cloud chứa khóa API này chưa được cấp hạn mức miễn phí cho model gemini-3-flash-preview. Hãy tạo khóa API ở một dự án/tài khoản Google AI Studio khác hoặc bật Billing, rồi nhập vào mục "Cài Đặt API Key"!`,
       };
     }
 
@@ -656,8 +747,7 @@ function analyzeServerGeminiError(errOrMsg: any): {
         isHardQuotaExhausted: true,
         retryAfterSeconds: 0,
         isAuthError: false,
-        message:
-          '⚠️ LỖI HẾT HẠN MỨC NGÀY (DAILY QUOTA / 429): Khóa API Gemini hiện tại đã dùng hết hạn mức miễn phí trong ngày (RPD). Vui lòng bấm "Cài Đặt API Key" để THAY ĐỔI API KEY GEMINI mới (hoặc chờ qua ngày mới)!',
+        message: `⚠️ LỖI HẾT HẠN MỨC NGÀY (DAILY QUOTA / 429)${keyTag}${diagTag}: Khóa API Gemini (hoặc dự án Google Cloud dùng chung khóa này) đã hết hạn mức miễn phí trong ngày (RPD). Vui lòng tạo API Key ở một tài khoản/dự án Google khác trong "Cài Đặt API Key" (hoặc chờ qua ngày mới)!`,
       };
     }
 
@@ -667,7 +757,7 @@ function analyzeServerGeminiError(errOrMsg: any): {
       isHardQuotaExhausted: false,
       retryAfterSeconds,
       isAuthError: false,
-      message: `⏳ ĐANG VƯỢT GIỚI HẠN TỐC ĐỘ THEO PHÚT (RPM/TPM 429): API miễn phí Google giới hạn số lượt gọi mỗi phút. Vui lòng đợi khoảng ${retryAfterSeconds} giây rồi thử lại (hoặc bấm "Cài Đặt API Key" để đổi khóa có hạn mức cao hơn).`,
+      message: `⏳ ĐANG VƯỢT GIỚI HẠN TỐC ĐỘ THEO PHÚT (RPM/TPM 429)${keyTag}${diagTag}: API miễn phí Google giới hạn số lượt gọi/token mỗi phút. Vui lòng đợi khoảng ${Math.max(retryAfterSeconds, 12)} giây rồi thử lại (hoặc bấm "Cài Đặt API Key" để đổi khóa ở dự án khác).`,
     };
   }
 
@@ -685,8 +775,7 @@ function analyzeServerGeminiError(errOrMsg: any): {
       isHardQuotaExhausted: false,
       retryAfterSeconds: 0,
       isAuthError: true,
-      message:
-        '🔑 LỖI KHÓA GEMINI API KEY: Khóa API không hợp lệ hoặc đã bị thu hồi. Vui lòng bấm "Cài Đặt API Key" để nhập API KEY GEMINI mới!',
+      message: `🔑 LỖI KHÓA GEMINI API KEY${keyTag}: Khóa API không hợp lệ hoặc đã bị thu hồi. Vui lòng bấm "Cài Đặt API Key" để nhập API KEY GEMINI mới!`,
     };
   }
 
@@ -833,6 +922,7 @@ async function startServer() {
 
   // Server-side Gemini API route for testing an API key or server default key using gemini-3-flash-preview
   app.post('/api/gemini/test-key', async (req, res) => {
+    let activeKeySourceLabel = '';
     try {
       const headerApiKey = String((req.headers['x-gemini-api-key'] as string) || '').replace(/\s+/g, '');
       const bodyApiKey = String((req.body?.apiKey as string) || '').replace(/\s+/g, '');
@@ -841,12 +931,10 @@ async function startServer() {
           memoryStorageDB?.entries?.['gemini_api_key'] ||
           ''
       ).replace(/\s+/g, '');
-      const activeApiKey = (
-        headerApiKey ||
-        bodyApiKey ||
-        storedServerKey ||
-        String(process.env.GEMINI_API_KEY || '').replace(/\s+/g, '')
-      ).trim();
+      const customKey = headerApiKey || bodyApiKey || storedServerKey;
+      const serverFallbackKey = String(process.env.GEMINI_API_KEY || '').replace(/\s+/g, '');
+      const activeApiKey = (customKey || serverFallbackKey).trim();
+      activeKeySourceLabel = buildMaskedKeyLabel(customKey, Boolean(serverFallbackKey));
 
       if (!activeApiKey) {
         return res.status(200).json({
@@ -874,12 +962,12 @@ async function startServer() {
           if (response.text) {
             return res.status(200).json({
               success: true,
-              message: `Kết nối thành công với Model (${m})! Khóa API hoạt động tốt.`,
+              message: `Kết nối thành công với Model (${m}) bằng ${activeKeySourceLabel || 'khóa API'}! Khóa API hoạt động tốt.`,
             });
           }
         } catch (err: any) {
           lastErr = err;
-          const analysis = analyzeServerGeminiError(err);
+          const analysis = analyzeServerGeminiError(err, activeKeySourceLabel);
           if (analysis.isQuotaError || analysis.isAuthError) {
             return res.status(200).json({
               success: false,
@@ -894,7 +982,7 @@ async function startServer() {
         }
       }
 
-      const finalAnalysis = analyzeServerGeminiError(lastErr);
+      const finalAnalysis = analyzeServerGeminiError(lastErr, activeKeySourceLabel);
       return res.status(200).json({
         success: false,
         isQuotaError: finalAnalysis.isQuotaError,
@@ -905,7 +993,7 @@ async function startServer() {
         message: finalAnalysis.message,
       });
     } catch (err: any) {
-      const analysis = analyzeServerGeminiError(err);
+      const analysis = analyzeServerGeminiError(err, activeKeySourceLabel);
       return res.status(200).json({
         success: false,
         isQuotaError: analysis.isQuotaError,
@@ -920,6 +1008,7 @@ async function startServer() {
 
   // Server-side Gemini API proxy route for textbook PDF / lesson quiz generation using gemini-3-flash-preview
   app.post('/api/gemini/extract-quiz', async (req, res) => {
+    let activeKeySourceLabel = '';
     try {
       const {
         action,
@@ -953,12 +1042,10 @@ async function startServer() {
           memoryStorageDB?.entries?.['gemini_api_key'] ||
           ''
       ).replace(/\s+/g, '');
-      const activeApiKey = (
-        headerApiKey ||
-        cleanBodyApiKey ||
-        storedServerKey ||
-        String(process.env.GEMINI_API_KEY || '').replace(/\s+/g, '')
-      ).trim();
+      const customKey = headerApiKey || cleanBodyApiKey || storedServerKey;
+      const serverFallbackKey = String(process.env.GEMINI_API_KEY || '').replace(/\s+/g, '');
+      const activeApiKey = (customKey || serverFallbackKey).trim();
+      activeKeySourceLabel = buildMaskedKeyLabel(customKey, Boolean(serverFallbackKey));
 
       if (!activeApiKey) {
         return res.status(200).json({
@@ -989,12 +1076,12 @@ async function startServer() {
             if (response.text) {
               return res.status(200).json({
                 success: true,
-                message: `Kết nối thành công với Model (${m})! Khóa API hoạt động tốt.`,
+                message: `Kết nối thành công với Model (${m}) bằng ${activeKeySourceLabel || 'khóa API'}! Khóa API hoạt động tốt.`,
               });
             }
           } catch (err: any) {
             lastErr = err;
-            const analysis = analyzeServerGeminiError(err);
+            const analysis = analyzeServerGeminiError(err, activeKeySourceLabel);
             if (analysis.isQuotaError || analysis.isAuthError) {
               return res.status(200).json({
                 success: false,
@@ -1008,7 +1095,7 @@ async function startServer() {
             }
           }
         }
-        const finalAnalysis = analyzeServerGeminiError(lastErr);
+        const finalAnalysis = analyzeServerGeminiError(lastErr, activeKeySourceLabel);
         return res.status(200).json({
           success: false,
           isQuotaError: finalAnalysis.isQuotaError,
@@ -1220,6 +1307,71 @@ ${
           return res.status(200).json({
             success: true,
             data: parsedSummary,
+          });
+        }
+      }
+
+      // ACTION: XÁC ĐỊNH ĐÁP ÁN ĐÚNG & GIẢI THÍCH BẰNG VĂN BẢN THUẦN (1 LƯỢT GỌI DUY NHẤT CHO TOÀN BỘ CÂU HỎI THUẦN CHỮ, KHÔNG GỬI ẢNH -> SIÊU TIẾT KIỆM QUOTA)
+      if (action === 'resolve-quiz-answers-text') {
+        const items = Array.isArray(req.body?.questions) ? req.body.questions.slice(0, 80) : [];
+        if (items.length === 0) {
+          return res.status(200).json({ success: true, data: { answers: [] } });
+        }
+
+        const formattedList = items
+          .map((q: any) => {
+            const opts = Array.isArray(q?.options) ? q.options : [];
+            return `Câu ${q.qNum}: ${String(q.question || '').trim()}
+  A. ${String(opts[0] || '').trim()}
+  B. ${String(opts[1] || '').trim()}
+  C. ${String(opts[2] || '').trim()}
+  D. ${String(opts[3] || '').trim()}`;
+          })
+          .join('\n\n');
+
+        const resolveSchema = {
+          type: Type.OBJECT,
+          properties: {
+            answers: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  qNum: { type: Type.INTEGER },
+                  correctIndex: { type: Type.INTEGER },
+                  explanation: { type: Type.STRING },
+                },
+                required: ['qNum', 'correctIndex', 'explanation'],
+              },
+            },
+          },
+          required: ['answers'],
+        };
+
+        const resolvePrompt = `Bạn là giáo viên môn ${subject} (Khối ${detectedGrade}, Chương trình GDPT 2018 Việt Nam).
+Hãy xác định CHÍNH XÁC tuyệt đối đáp án đúng (correctIndex: 0=A, 1=B, 2=C, 3=D) và viết 1 câu giải thích ngắn gọn bám sát SGK cho từng câu hỏi trắc nghiệm sau đây:${
+          answerKeyContext ? `\n\nBảng đáp án tham chiếu từ đề:\n${answerKeyContext}\n` : ''
+        }
+
+DANH SÁCH CÂU HỎI:
+${formattedList}`;
+
+        for (const modelName of STABLE_GEMINI_MODELS) {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: resolvePrompt,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: resolveSchema,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+          const parsed = JSON.parse(response.text || '{}');
+          return res.status(200).json({
+            success: true,
+            data: {
+              answers: Array.isArray(parsed?.answers) ? parsed.answers : [],
+            },
           });
         }
       }
@@ -1714,7 +1866,7 @@ Hãy đọc kỹ toàn bộ các trang hình ảnh và văn bản của bài h�
           }
         } catch (err) {
           lastErr = err;
-          const check = analyzeServerGeminiError(err);
+          const check = analyzeServerGeminiError(err, activeKeySourceLabel);
           if (check.isQuotaError) quotaErr = err;
           if (check.isAuthError) throw err;
           console.warn(`Server Gemini model ${modelName} failed:`, err);
@@ -1731,7 +1883,7 @@ Hãy đọc kỹ toàn bộ các trang hình ảnh và văn bản của bài h�
       });
     } catch (error: any) {
       console.error('Gemini API extraction error:', error);
-      const analysis = analyzeServerGeminiError(error);
+      const analysis = analyzeServerGeminiError(error, activeKeySourceLabel);
       res.status(200).json({
         success: false,
         isQuotaError: analysis.isQuotaError,

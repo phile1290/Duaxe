@@ -785,7 +785,7 @@ export async function extractQuizWithGemini(params: {
         excludeQuestions: params.excludeQuestions,
         apiKey: userKey || undefined,
       },
-      maxRetries: 3,
+      maxRetries: 5,
       contextLabel: 'biên soạn bộ câu hỏi từ sách giáo khoa',
       onStatusUpdate: params.onStatusUpdate,
     });
@@ -932,7 +932,7 @@ export async function summarizeLessonWithGemini(params: {
         pdfBase64: inlineSmallPdfBase64,
         apiKey: userKey || undefined,
       },
-      maxRetries: 3,
+      maxRetries: 5,
       contextLabel: 'tóm tắt trọng tâm bài học',
       onStatusUpdate: params.onStatusUpdate,
     });
