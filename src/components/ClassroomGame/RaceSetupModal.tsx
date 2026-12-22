@@ -299,9 +299,15 @@ export const RaceSetupModal: React.FC<RaceSetupModalProps> = ({
     const onHydrated = () => {
       loadSavedSetupState();
     };
+    const onApiKeyUpdated = () => {
+      setHasApiKey(Boolean(getStoredApiKey()));
+      setApiErrorBanner(null);
+    };
     window.addEventListener('classroom-storage-hydrated', onHydrated);
+    window.addEventListener('gemini-api-key-updated', onApiKeyUpdated);
     return () => {
       window.removeEventListener('classroom-storage-hydrated', onHydrated);
+      window.removeEventListener('gemini-api-key-updated', onApiKeyUpdated);
     };
   }, [isOpen]);
 

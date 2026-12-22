@@ -1,5 +1,5 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import pdfjsWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 
 if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
@@ -384,10 +384,10 @@ export async function preparePdfLessonForGemini(params: {
   } | null = null;
 
   try {
-    const locateRes = await fetch('/api/gemini/extract-quiz', {
-      method: 'POST',
+    const locateResult = await fetchGeminiApiWithRateLimitRetry({
+      url: '/api/gemini/extract-quiz',
       headers,
-      body: JSON.stringify({
+      body: {
         action: 'locate-lesson',
         lessonTitle,
         subject,
@@ -396,9 +396,12 @@ export async function preparePdfLessonForGemini(params: {
         pdfPageImages: tocImages,
         extractedPdfText: tocTextSummary,
         apiKey: apiKey || undefined,
-      }),
+      },
+      maxRetries: 3,
+      contextLabel: 'định vị trang mục lục bài học',
+      onStatusUpdate,
     });
-    const locateData = await locateRes.json().catch(() => null);
+    const locateData = locateResult.payload;
     if (locateData?.success && locateData?.data) {
       locatedInfo = locateData.data;
     } else if (locateData?.isQuotaError || locateData?.isAuthError) {
@@ -573,15 +576,110 @@ function computeBoxIoU(
   return { iou: interArea / unionArea, interArea, areaA, areaB };
 }
 
+export interface PageVisualInspectionResult {
+  regions: DetectedPdfImageRegion[];
+  hasVectorIllustration: boolean;
+  hasFullPageScanImage: boolean;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
- * Quét trực tiếp danh sách Operator của trang PDF (PDF Image XObjects) và tính chính xác toán học
- * tọa độ chuẩn hóa [ymin, xmin, ymax, xmax] (0..1000) của TỪNG HÌNH ẢNH NHÚNG GỐC trong file PDF (Word/Docs/Canva/PowerPoint...).
- * Nhờ đó hình ảnh câu hỏi và 4 đáp án được cắt chính xác tuyệt đối đến từng điểm ảnh!
+ * Gọi API Gemini qua route máy chủ có tự động phát hiện & chờ khôi phục khi gặp giới hạn tốc độ theo phút (429 RPM/TPM).
+ * - Nếu là lỗi 429 tạm thời theo phút (isRateLimit = true, không phải limit=0 hay hết hạn mức ngày):
+ *   tự động đếm ngược theo đúng retryAfterSeconds từ Google và thử lại tối đa maxRetries lần.
+ * - Nếu là lỗi hết hạn mức ngày (RPD), hạn mức = 0 (limit: 0) hoặc khóa API sai: trả về ngay lập tức với thông báo rõ nguyên nhân.
  */
-async function extractEmbeddedImageBoxesFromPage(
+export async function fetchGeminiApiWithRateLimitRetry(params: {
+  url?: string;
+  headers: Record<string, string>;
+  body: Record<string, any>;
+  maxRetries?: number;
+  contextLabel?: string;
+  onStatusUpdate?: (statusText: string) => void;
+}): Promise<{ ok: boolean; status: number; payload: any }> {
+  const {
+    url = '/api/gemini/extract-quiz',
+    headers,
+    body,
+    maxRetries = 3,
+    contextLabel = 'xử lý dữ liệu Gemini AI',
+    onStatusUpdate,
+  } = params;
+
+  let lastStatus = 0;
+  let lastPayload: any = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+      lastStatus = res.status;
+      const payload = await res.json().catch(() => null);
+      lastPayload = payload;
+
+      if (res.ok && payload?.success) {
+        return { ok: true, status: res.status, payload };
+      }
+
+      const isTemporaryRateLimit =
+        Boolean(payload?.isRateLimit) && !Boolean(payload?.isHardQuotaExhausted);
+      const isHttpThrottle =
+        (res.status === 429 || res.status === 503) && !Boolean(payload?.isHardQuotaExhausted);
+
+      if ((isTemporaryRateLimit || isHttpThrottle) && attempt < maxRetries) {
+        const waitSec = Math.max(
+          5,
+          Math.min(65, Number(payload?.retryAfterSeconds) || 14 + attempt * 10)
+        );
+        for (let remaining = waitSec; remaining > 0; remaining--) {
+          onStatusUpdate?.(
+            `⏳ API miễn phí giới hạn tốc độ theo phút (RPM) — tự động chờ ${remaining} giây rồi tiếp tục ${contextLabel} (Lần ${attempt + 1}/${maxRetries})...`
+          );
+          await sleepMs(1000);
+        }
+        continue;
+      }
+
+      return { ok: false, status: res.status, payload };
+    } catch (networkErr: any) {
+      if (attempt < maxRetries) {
+        const waitSec = 3 + attempt * 3;
+        onStatusUpdate?.(
+          `Đang thử kết nối lại để ${contextLabel} sau ${waitSec} giây (Lần ${attempt + 1}/${maxRetries})...`
+        );
+        await sleepMs(waitSec * 1000);
+        continue;
+      }
+      return {
+        ok: false,
+        status: lastStatus || 0,
+        payload: {
+          success: false,
+          message: networkErr?.message || 'Lỗi kết nối mạng tới máy chủ Gemini API.',
+        },
+      };
+    }
+  }
+
+  return { ok: false, status: lastStatus, payload: lastPayload };
+}
+
+/**
+ * Quét trực tiếp danh sách Operator của trang PDF (PDF Image XObjects + hình vẽ vector) để:
+ * 1. Tính chính xác toán học tọa độ chuẩn hóa [ymin, xmin, ymax, xmax] (0..1000) của từng hình ảnh nhúng gốc.
+ * 2. Phát hiện xem trang có chứa ảnh scan toàn trang hay hình vẽ vector minh họa trong vùng nội dung câu hỏi hay không.
+ *    (Nhờ đó phân biệt chính xác 100% giữa trang chỉ có chữ thuần túy vs trang có hình ảnh/sơ đồ minh họa!)
+ */
+async function inspectPageVisualElements(
   pdfDoc: pdfjsLib.PDFDocumentProxy,
   pageNumber: number
-): Promise<DetectedPdfImageRegion[]> {
+): Promise<PageVisualInspectionResult> {
   try {
     const page = await pdfDoc.getPage(pageNumber);
     const viewport = page.getViewport({ scale: 1 });
@@ -600,10 +698,58 @@ async function extractEmbeddedImageBoxesFromPage(
     );
 
     const rawBoxes: Array<{ ymin: number; xmin: number; ymax: number; xmax: number }> = [];
+    let hasFullPageScanImage = false;
+    let bodyVectorCurveShapes = 0;
+    let bodyVectorComplexShapes = 0;
+
     let ctm: number[] = Array.isArray(viewport.transform)
       ? [...viewport.transform]
       : [1, 0, 0, -1, 0, vpH];
     const stack: number[][] = [];
+
+    const transformPointToNorm = (x: number, y: number): [number, number] => {
+      const vx = ctm[0] * x + ctm[2] * y + ctm[4];
+      const vy = ctm[1] * x + ctm[3] * y + ctm[5];
+      return [(vx / vpW) * 1000, (vy / vpH) * 1000];
+    };
+
+    const evaluateVectorPathBounds = (
+      xs: number[],
+      ys: number[],
+      curveCount: number,
+      segmentCount: number,
+      rectCount: number
+    ) => {
+      if (xs.length === 0 || ys.length === 0) return;
+      const xmin = Math.max(0, Math.min(1000, Math.min(...xs)));
+      const xmax = Math.max(0, Math.min(1000, Math.max(...xs)));
+      const ymin = Math.max(0, Math.min(1000, Math.min(...ys)));
+      const ymax = Math.max(0, Math.min(1000, Math.max(...ys)));
+      const wNorm = xmax - xmin;
+      const hNorm = ymax - ymin;
+
+      // Bỏ qua đường kẻ ngang/dọc mảnh, gạch chân, dấu chấm đầu dòng nhỏ
+      if (wNorm < 18 || hNorm < 18) return;
+      // Bỏ qua khung nền/biểu ngữ toàn chiều rộng trang (header banner, hộp hướng dẫn, hộp bảng đáp án, khung viền trang)
+      if (wNorm >= 760) return;
+      // Bỏ qua phần đầu trang (tiêu đề/banner) và chân trang (số trang)
+      if (ymax <= 145 || ymin >= 905) return;
+
+      // Hình có đường cong (hình tròn, biểu tượng, mũi tên cong, sơ đồ, thiết bị) trong thân trang câu hỏi
+      if (curveCount >= 1) {
+        // Loại trừ hộp chữ nhật bo góc lớn chứa văn bản đơn thuần (4 cung góc nhỏ trên khung rộng > 520)
+        const isWideTextCallout = wNorm > 520 && curveCount <= 4 && segmentCount <= 8;
+        if (!isWideTextCallout) {
+          bodyVectorCurveShapes++;
+        }
+        return;
+      }
+
+      // Hình đa giác / sơ đồ / hình học vẽ bằng nhiều đoạn thẳng hoặc nhiều hình chữ nhật lồng ghép
+      if (segmentCount >= 5 || rectCount >= 2 || (wNorm >= 30 && hNorm >= 30 && wNorm <= 480 && hNorm <= 480)) {
+        bodyVectorComplexShapes++;
+      }
+    };
 
     for (let i = 0; i < opList.fnArray.length; i++) {
       const fn = opList.fnArray[i];
@@ -639,15 +785,145 @@ async function extractEmbeddedImageBoxesFromPage(
         const wNorm = xmax - xmin;
         const hNorm = ymax - ymin;
 
-        // Lọc bỏ các đường kẻ mảnh/trang trí quá nhỏ (<1.6% rộng hoặc <1.4% cao) và ảnh scan nền toàn trang (>88% cả 2 chiều)
+        // Ảnh scan toàn trang (>85% cả 2 chiều) -> đánh dấu là trang scan để luôn gửi Gemini Vision
+        if (wNorm > 850 && hNorm > 850) {
+          hasFullPageScanImage = true;
+          continue;
+        }
+        // Lọc bỏ các đường kẻ mảnh/trang trí quá nhỏ (<1.6% rộng hoặc <1.4% cao)
         if (wNorm < 16 || hNorm < 14) continue;
-        if (wNorm > 880 && hNorm > 880) continue;
 
         rawBoxes.push({ ymin, xmin, ymax, xmax });
+      } else if (fn === OPS?.constructPath && Array.isArray(args) && args.length >= 2) {
+        // Hỗ trợ cả định dạng mới của pdfjs-dist v5: args = [paintOp, [Float32Array], Float32Array(4) minMax]
+        if (typeof args[0] === 'number') {
+          const paintOp = args[0];
+          const minMax = args[2];
+          if (paintOp === OPS?.endPath || !minMax || minMax.length < 4) continue;
+
+          const minX = Number(minMax[0]);
+          const minY = Number(minMax[1]);
+          const maxX = Number(minMax[2]);
+          const maxY = Number(minMax[3]);
+          if (
+            !Number.isFinite(minX) ||
+            !Number.isFinite(minY) ||
+            !Number.isFinite(maxX) ||
+            !Number.isFinite(maxY)
+          ) {
+            continue;
+          }
+
+          const corners = [
+            transformPointToNorm(minX, minY),
+            transformPointToNorm(maxX, minY),
+            transformPointToNorm(maxX, maxY),
+            transformPointToNorm(minX, maxY),
+          ];
+          const xs = corners.map((c) => c[0]);
+          const ys = corners.map((c) => c[1]);
+
+          // Đọc bộ lệnh nén DrawOPS trong Float32Array (0=moveTo(2), 1=lineTo(2), 2=curveTo(6), 3=quadCurveTo(4), 4=closePath(0))
+          let curveCount = 0;
+          let segmentCount = 0;
+          const packed = Array.isArray(args[1]) ? args[1][0] : null;
+          if (packed && typeof packed.length === 'number') {
+            let idx = 0;
+            while (idx < packed.length) {
+              const cmd = packed[idx++];
+              if (cmd === 0) {
+                idx += 2;
+              } else if (cmd === 1) {
+                segmentCount++;
+                idx += 2;
+              } else if (cmd === 2) {
+                curveCount++;
+                idx += 6;
+              } else if (cmd === 3) {
+                curveCount++;
+                idx += 4;
+              } else if (cmd === 4) {
+                // closePath: 0 args
+              } else {
+                break;
+              }
+            }
+          }
+
+          evaluateVectorPathBounds(xs, ys, curveCount, segmentCount, segmentCount === 3 || segmentCount === 4 ? 1 : 0);
+          continue;
+        }
+
+        // Định dạng cũ: args = [subOps[], coords[]]
+        const subOps: number[] = Array.isArray(args[0]) ? args[0] : [];
+        const coords: number[] = Array.isArray(args[1]) ? args[1] : [];
+        let coordIdx = 0;
+        const xs: number[] = [];
+        const ys: number[] = [];
+        let curveCount = 0;
+        let segmentCount = 0;
+        let rectCount = 0;
+
+        for (const subOp of subOps) {
+          if (subOp === OPS?.moveTo || subOp === OPS?.lineTo) {
+            if (coordIdx + 1 < coords.length) {
+              const [nx, ny] = transformPointToNorm(coords[coordIdx], coords[coordIdx + 1]);
+              xs.push(nx);
+              ys.push(ny);
+              if (subOp === OPS?.lineTo) segmentCount++;
+            }
+            coordIdx += 2;
+          } else if (subOp === OPS?.curveTo) {
+            for (let k = 0; k < 6 && coordIdx + k + 1 < coords.length; k += 2) {
+              const [nx, ny] = transformPointToNorm(coords[coordIdx + k], coords[coordIdx + k + 1]);
+              xs.push(nx);
+              ys.push(ny);
+            }
+            curveCount++;
+            coordIdx += 6;
+          } else if (subOp === OPS?.curveTo2 || subOp === OPS?.curveTo3) {
+            for (let k = 0; k < 4 && coordIdx + k + 1 < coords.length; k += 2) {
+              const [nx, ny] = transformPointToNorm(coords[coordIdx + k], coords[coordIdx + k + 1]);
+              xs.push(nx);
+              ys.push(ny);
+            }
+            curveCount++;
+            coordIdx += 4;
+          } else if (subOp === OPS?.rectangle) {
+            if (coordIdx + 3 < coords.length) {
+              const rx = coords[coordIdx];
+              const ry = coords[coordIdx + 1];
+              const rw = coords[coordIdx + 2];
+              const rh = coords[coordIdx + 3];
+              const corners = [
+                transformPointToNorm(rx, ry),
+                transformPointToNorm(rx + rw, ry),
+                transformPointToNorm(rx + rw, ry + rh),
+                transformPointToNorm(rx, ry + rh),
+              ];
+              for (const [nx, ny] of corners) {
+                xs.push(nx);
+                ys.push(ny);
+              }
+              rectCount++;
+            }
+            coordIdx += 4;
+          }
+        }
+
+        evaluateVectorPathBounds(xs, ys, curveCount, segmentCount, rectCount);
       }
     }
 
-    if (rawBoxes.length === 0) return [];
+    const hasVectorIllustration = bodyVectorCurveShapes >= 1 || bodyVectorComplexShapes >= 2;
+
+    if (rawBoxes.length === 0) {
+      return {
+        regions: [],
+        hasVectorIllustration,
+        hasFullPageScanImage,
+      };
+    }
 
     // Khử trùng lặp các thao tác vẽ mask/lớp trùng nhau tại cùng một tọa độ
     const deduped: Array<{ ymin: number; xmin: number; ymax: number; xmax: number }> = [];
@@ -671,13 +947,21 @@ async function extractEmbeddedImageBoxesFromPage(
       return a.xmin - b.xmin;
     });
 
-    return deduped.slice(0, 45).map((b, idx) => ({
-      id: `P${pageNumber}_IMG_${idx + 1}`,
-      pageNumber,
-      ...b,
-    }));
+    return {
+      regions: deduped.slice(0, 45).map((b, idx) => ({
+        id: `P${pageNumber}_IMG_${idx + 1}`,
+        pageNumber,
+        ...b,
+      })),
+      hasVectorIllustration,
+      hasFullPageScanImage,
+    };
   } catch {
-    return [];
+    return {
+      regions: [],
+      hasVectorIllustration: true,
+      hasFullPageScanImage: false,
+    };
   }
 }
 
@@ -1461,22 +1745,26 @@ export async function extractTeacherQuizFromPdf(params: {
 
     const pageTexts = new Map<number, string>();
     const pageImageRegions = new Map<number, DetectedPdfImageRegion[]>();
+    const pageHasVectorIllustration = new Map<number, boolean>();
+    const pageHasFullPageScan = new Map<number, boolean>();
     const pageQuestionNumbers = new Map<number, number[]>();
     const questionToPages = new Map<number, number[]>();
     const detectedQuestionNumSet = new Set<number>();
 
-    // Bước 1: Quét lớp văn bản chuẩn thứ tự đọc + đo toán học mọi ảnh nhúng gốc PDF trên từng trang
+    // Bước 1: Quét lớp văn bản chuẩn thứ tự đọc + đo toán học mọi ảnh nhúng gốc & hình vẽ vector trên từng trang
     for (let p = 1; p <= maxPagesToProcess; p++) {
-      const [txt, imgRegions] = await Promise.all([
+      const [txt, visualInfo] = await Promise.all([
         extractPageText(pdfDoc, p),
-        extractEmbeddedImageBoxesFromPage(pdfDoc, p),
+        inspectPageVisualElements(pdfDoc, p),
       ]);
       if (txt) {
         pageTexts.set(p, txt);
       }
-      if (imgRegions.length > 0) {
-        pageImageRegions.set(p, imgRegions);
+      if (visualInfo.regions.length > 0) {
+        pageImageRegions.set(p, visualInfo.regions);
       }
+      pageHasVectorIllustration.set(p, visualInfo.hasVectorIllustration);
+      pageHasFullPageScan.set(p, visualInfo.hasFullPageScanImage);
     }
 
     // Phát hiện số câu bằng từ khóa "Câu N / Question N"; nếu cả file không dùng chữ "Câu" thì tự bật chế độ nhận diện "1. / 2. / ..."
@@ -1645,7 +1933,7 @@ export async function extractTeacherQuizFromPdf(params: {
           const hiResCanvas = await renderPdfPageToCanvas(pdfDoc, p, 1800);
           if (hiResCanvas) {
             batchCanvases.set(p, hiResCanvas);
-            const sendB64 = canvasToScaledJpegBase64(hiResCanvas, 1180, 0.78);
+            const sendB64 = canvasToScaledJpegBase64(hiResCanvas, 1080, 0.74);
             if (sendB64) {
               batchPageImages.push({
                 pageNumber: p,
@@ -1668,22 +1956,22 @@ export async function extractTeacherQuizFromPdf(params: {
           return { ok: true, hasTopContinuationFragment: false, parsedItems: [] };
         }
 
-        // Bảo vệ giới hạn body 4.5MB của Vercel Serverless Function (giữ < 1.8MB Base64 mỗi lượt)
+        // Bảo vệ giới hạn body 4.5MB của Vercel Serverless Function (giữ < 1.6MB Base64 mỗi lượt)
         const totalBase64Chars = batchPageImages.reduce((s, img) => s + img.data.length, 0);
-        if (totalBase64Chars > 1_800_000) {
+        if (totalBase64Chars > 1_600_000) {
           for (const img of batchPageImages) {
             const cv = batchCanvases.get(img.pageNumber);
             if (cv) {
-              const lighter = canvasToScaledJpegBase64(cv, 960, 0.68);
+              const lighter = canvasToScaledJpegBase64(cv, 920, 0.66);
               if (lighter) img.data = lighter;
             }
           }
         }
 
-        const res = await fetch('/api/gemini/extract-quiz', {
-          method: 'POST',
+        const apiCallResult = await fetchGeminiApiWithRateLimitRetry({
+          url: '/api/gemini/extract-quiz',
           headers,
-          body: JSON.stringify({
+          body: {
             action: 'parse-teacher-quiz-pdf',
             lessonTitle: resolvedLessonTitle || lessonTitle,
             subject,
@@ -1699,11 +1987,14 @@ export async function extractTeacherQuizFromPdf(params: {
             stitchBoundaryOnly: mode === 'boundary_stitch',
             useHigherPrecision,
             apiKey: apiKey || undefined,
-          }),
+          },
+          maxRetries: 3,
+          contextLabel: `trích xuất Trang ${pageNums.join(', ')}/${maxPagesToProcess}`,
+          onStatusUpdate,
         });
 
-        const payload = await res.json().catch(() => null);
-        if (!res.ok || !payload?.success) {
+        const payload = apiCallResult.payload;
+        if (!apiCallResult.ok || !payload?.success) {
           const isFatal = Boolean(payload?.isQuotaError || payload?.isAuthError);
           return {
             ok: false,
@@ -1713,7 +2004,7 @@ export async function extractTeacherQuizFromPdf(params: {
             errorMessage:
               payload?.message ||
               payload?.error ||
-              `Lỗi HTTP ${res.status} khi trích xuất trang ${pageNums.join(', ')}.`,
+              `Lỗi HTTP ${apiCallResult.status} khi trích xuất trang ${pageNums.join(', ')}.`,
             hasTopContinuationFragment: false,
             parsedItems: [],
           };
@@ -1891,9 +2182,11 @@ export async function extractTeacherQuizFromPdf(params: {
       }
     };
 
-    // Bước 2: Trích xuất TỪNG TRANG ĐƠN LẺ (song song tối đa 2 trang/nhịp) để đảm bảo:
-    // - 100% hình ảnh cắt đúng trang, không bao giờ lệch trang
-    // - Phản hồi cực nhanh & không bao giờ bị timeout hay quá tải trên Vercel Serverless Function
+    // Bước 2: Phân loại thông minh từng trang PDF:
+    // - Trang THUẦN VĂN BẢN (0 ảnh nhúng, 0 hình vẽ vector minh họa, không phải ảnh scan) VÀ đã tách nguyên văn 100% đủ 4 đáp án + đáp án đúng:
+    //   -> Trích xuất NGUYÊN VĂN 100% tức thì (0 lượt gọi Gemini API -> tiết kiệm tối đa Quota & hoàn thành < 1 giây!).
+    // - Trang CÓ HÌNH ẢNH / HÌNH VẼ VECTOR / SCAN / CÂU HỎI CHƯA ĐỦ ĐÁP ÁN:
+    //   -> Gọi Gemini Vision TUẦN TỰ từng trang (CONCURRENCY = 1, giãn nhịp 1.2 giây giữa các lượt) + tự động chờ & thử lại khi gặp giới hạn RPM theo phút (429)!
     const activePagesToScan: number[] = [];
     for (let p = 1; p <= maxPagesToProcess; p++) {
       const txt = pageTexts.get(p) || '';
@@ -1906,11 +2199,112 @@ export async function extractTeacherQuizFromPdf(params: {
       { parsedItems: TrackedExtractedQuestion[]; hasTopContinuationFragment: boolean }
     >();
 
-    const expectedTotalHint = Math.max(allDetectedQuestionNums.length, answerKeyMap.size);
-    const CONCURRENCY = 2;
+    const verbatimByPage = new Map<number, VerbatimPdfQuestion[]>();
+    for (const vq of verbatimPdfQuestions) {
+      const arr = verbatimByPage.get(vq.pageNumber) || [];
+      arr.push(vq);
+      verbatimByPage.set(vq.pageNumber, arr);
+    }
 
-    for (let idx = 0; idx < activePagesToScan.length; idx += CONCURRENCY) {
-      const chunk = activePagesToScan.slice(idx, idx + CONCURRENCY);
+    const isPageVisualOrScan = (p: number): boolean =>
+      (pageImageRegions.get(p)?.length || 0) > 0 ||
+      Boolean(pageHasVectorIllustration.get(p)) ||
+      Boolean(pageHasFullPageScan.get(p));
+
+    const canExtractPageVerbatimLocally = (p: number): boolean => {
+      if (isPageVisualOrScan(p)) return false;
+      const detectedNumsOnP = pageQuestionNumbers.get(p) || [];
+      if (detectedNumsOnP.length === 0) return false;
+
+      // Nếu trang kế tiếp bắt đầu bằng mảnh nối tiếp VÀ trang kế tiếp có hình ảnh -> giữ lại để Gemini ghép ảnh ranh giới trang
+      const nextP = p + 1;
+      if (
+        nextP <= maxPagesToProcess &&
+        pageStartsWithContinuation(pageTexts.get(nextP) || '') &&
+        isPageVisualOrScan(nextP)
+      ) {
+        return false;
+      }
+
+      const vqsOnP = verbatimByPage.get(p) || [];
+      if (vqsOnP.length < detectedNumsOnP.length) return false;
+
+      for (const expectedNum of detectedNumsOnP) {
+        const match = vqsOnP.find((v) => v.qNum === expectedNum);
+        if (!match) return false;
+        if (!match.question || match.question.length < 6) return false;
+        if (match.filledOptionsCount !== 4) return false;
+        if (match.correctIndex === null || match.correctIndex < 0 || match.correctIndex > 3) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    const expectedTotalHint = Math.max(allDetectedQuestionNums.length, answerKeyMap.size);
+    const pagesRequiringGemini: number[] = [];
+
+    for (const p of activePagesToScan) {
+      if (canExtractPageVerbatimLocally(p)) {
+        const vqsOnP = verbatimByPage.get(p) || [];
+        const localItems: TrackedExtractedQuestion[] = [];
+        for (let idxOnP = 0; idxOnP < vqsOnP.length; idxOnP++) {
+          const vq = vqsOnP[idxOnP];
+          uidSeq += 1;
+          const tracked: TrackedExtractedQuestion = {
+            uid: `local-vq-${uidSeq}`,
+            qNum: vq.qNum,
+            pageNumber: p,
+            orderOnPage: idxOnP,
+            isIncompleteAtEnd: false,
+            hasExplicitInlineAnswer: vq.hasExplicitInlineAnswer,
+            imageCount: 0,
+            question: {
+              id: `pdf-q-${Date.now()}-${vq.qNum}-${uidSeq}`,
+              sourceType: 'pdf_import',
+              question: vq.question,
+              options: vq.options,
+              correctIndex: vq.correctIndex ?? 0,
+              explanation:
+                vq.explanation || 'Chúc mừng em đã trả lời chính xác câu hỏi trong bộ đề!',
+              difficulty: vq.isAdvanced ? 'nang_cao' : 'co_ban',
+              isAdvanced: vq.isAdvanced,
+              points: vq.isAdvanced ? 15 : 10,
+              visualDisplayMode: 'text_only',
+              visualKey: '',
+              visualData: '',
+              questionSvg: '',
+              optionVisuals: [],
+              optionSvgs: [],
+            },
+          };
+          localItems.push(tracked);
+          upsertTrackedQuestion(tracked, 'single_page', []);
+        }
+        pageSummaryMap.set(p, {
+          parsedItems: localItems,
+          hasTopContinuationFragment: false,
+        });
+      } else {
+        pagesRequiringGemini.push(p);
+      }
+    }
+
+    if (pagesRequiringGemini.length === 0 && extractedList.length > 0) {
+      onStatusUpdate?.(
+        `Đã đọc nguyên văn 100% ${extractedList.length} câu hỏi từ lớp văn bản PDF chuẩn (không tiêu tốn hạn mức API)!`
+      );
+    }
+
+    // Xử lý tuần tự từng trang cần Gemini Vision (CONCURRENCY = 1) + giãn nhịp an toàn để tuyệt đối không vượt giới hạn RPM theo phút của API miễn phí!
+    let geminiCallsCompleted = 0;
+    for (let idx = 0; idx < pagesRequiringGemini.length; idx++) {
+      const p = pagesRequiringGemini[idx];
+      if (geminiCallsCompleted > 0) {
+        await sleepMs(1250);
+      }
+
       const countSummary =
         expectedTotalHint > 0
           ? ` • Đã đọc ${extractedList.length}/${expectedTotalHint} câu`
@@ -1918,55 +2312,53 @@ export async function extractTeacherQuizFromPdf(params: {
           ? ` • Đã đọc ${extractedList.length} câu`
           : '';
       onStatusUpdate?.(
-        `Đang trích xuất chính xác văn bản & hình ảnh Trang ${chunk.join(', ')}/${maxPagesToProcess}${countSummary}...`
+        `Đang trích xuất chính xác văn bản & hình ảnh Trang ${p}/${maxPagesToProcess}${countSummary}...`
       );
 
-      const results = await Promise.all(
-        chunk.map(async (p) => {
-          const singleExpected = pageQuestionNumbers.get(p) || [];
-          let res = await parsePagesOnce({
-            pageNums: [p],
-            expectedNums: singleExpected,
-            targetNums: [],
-            mode: 'single_page',
-            useHigherPrecision: false,
-          });
-          // Nếu lỗi tạm thời (không phải lỗi Quota/Auth) -> tự động thử lại trang đó 1 lần ở chế độ độ chính xác cao
-          if (!res.ok && !res.fatalAuthOrQuota) {
-            res = await parsePagesOnce({
-              pageNums: [p],
-              expectedNums: singleExpected,
-              targetNums: [],
-              mode: 'single_page',
-              useHigherPrecision: true,
-            });
-          }
-          return { page: p, res };
-        })
-      );
+      const singleExpected = pageQuestionNumbers.get(p) || [];
+      let res = await parsePagesOnce({
+        pageNums: [p],
+        expectedNums: singleExpected,
+        targetNums: [],
+        mode: 'single_page',
+        useHigherPrecision: false,
+      });
+      geminiCallsCompleted++;
 
-      for (const { page, res } of results) {
-        if (!res.ok) {
-          if (res.fatalAuthOrQuota) {
-            return {
-              success: false,
-              isQuotaError: res.isQuotaError,
-              isAuthError: res.isAuthError,
-              message: res.errorMessage,
-            };
-          }
+      // Nếu lỗi tạm thời (không phải lỗi Quota/Auth) -> giãn nhịp nhẹ rồi tự động thử lại trang đó 1 lần ở chế độ độ chính xác cao
+      if (!res.ok && !res.fatalAuthOrQuota) {
+        await sleepMs(1500);
+        res = await parsePagesOnce({
+          pageNums: [p],
+          expectedNums: singleExpected,
+          targetNums: [],
+          mode: 'single_page',
+          useHigherPrecision: true,
+        });
+        geminiCallsCompleted++;
+      }
+
+      if (!res.ok) {
+        if (res.fatalAuthOrQuota) {
           return {
             success: false,
-            message:
-              res.errorMessage ||
-              `Không thể trích xuất trang ${page} từ file PDF bộ câu hỏi. Vui lòng thử lại!`,
+            isQuotaError: res.isQuotaError,
+            isAuthError: res.isAuthError,
+            message: res.errorMessage,
           };
         }
-        pageSummaryMap.set(page, {
-          parsedItems: res.parsedItems,
-          hasTopContinuationFragment: res.hasTopContinuationFragment,
-        });
+        return {
+          success: false,
+          message:
+            res.errorMessage ||
+            `Không thể trích xuất trang ${p} từ file PDF bộ câu hỏi. Vui lòng thử lại!`,
+        };
       }
+
+      pageSummaryMap.set(p, {
+        parsedItems: res.parsedItems,
+        hasTopContinuationFragment: res.hasTopContinuationFragment,
+      });
     }
 
     // Bước 3: Tự động GHÉP NỐI CHÍNH XÁC mọi câu hỏi bị ngắt nửa chừng qua ranh giới 2 trang liên tiếp
@@ -1981,11 +2373,17 @@ export async function extractTeacherQuizFromPdf(params: {
       const lastItemIncomplete =
         Boolean(lastItemOnP) &&
         (lastItemOnP!.isIncompleteAtEnd || countFilledOptions(lastItemOnP!.question) < 4);
+      const bothPagesLocallyVerbatim =
+        !pagesRequiringGemini.includes(p) && !pagesRequiringGemini.includes(nextP);
       const nextHasContinuation =
-        Boolean(nextInfo?.hasTopContinuationFragment) ||
-        pageStartsWithContinuation(pageTexts.get(nextP) || '');
+        !bothPagesLocallyVerbatim &&
+        (Boolean(nextInfo?.hasTopContinuationFragment) ||
+          pageStartsWithContinuation(pageTexts.get(nextP) || ''));
 
       if (lastItemIncomplete || nextHasContinuation) {
+        if (geminiCallsCompleted > 0) {
+          await sleepMs(1250);
+        }
         const targetStitchNums = lastItemOnP ? [lastItemOnP.qNum] : [];
         onStatusUpdate?.(
           `Đang ghép hoàn chỉnh câu hỏi bị ngắt trang giữa Trang ${p} và Trang ${nextP}${
@@ -1999,6 +2397,7 @@ export async function extractTeacherQuizFromPdf(params: {
           mode: 'boundary_stitch',
           useHigherPrecision: true,
         });
+        geminiCallsCompleted++;
         if (stitchRes.fatalAuthOrQuota) {
           return {
             success: false,
@@ -2123,6 +2522,9 @@ export async function extractTeacherQuizFromPdf(params: {
     // Thực thi trích xuất bổ sung độ chính xác cao (ThinkingLevel.MEDIUM) cho từng trang còn thiếu
     const recoveryPagesSorted = Array.from(pageToMissingNums.keys()).sort((a, b) => a - b);
     for (const targetPage of recoveryPagesSorted) {
+      if (geminiCallsCompleted > 0) {
+        await sleepMs(1250);
+      }
       const numsOnPage = pageToMissingNums.get(targetPage) || [];
       const needsNextPage =
         targetPage < maxPagesToProcess &&
@@ -2144,6 +2546,7 @@ export async function extractTeacherQuizFromPdf(params: {
         mode: 'recovery',
         useHigherPrecision: true,
       });
+      geminiCallsCompleted++;
 
       if (recRes.fatalAuthOrQuota) {
         return {

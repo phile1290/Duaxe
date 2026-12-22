@@ -267,8 +267,32 @@ function sanitizeQuestionsArrayServer(questions: any[]): any[] {
   });
 }
 
+function parseRetryDelaySecondsServer(raw: string): number | null {
+  if (!raw) return null;
+  const retryInMatch = raw.match(/retry\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?)?/i);
+  if (retryInMatch) {
+    const val = parseFloat(retryInMatch[1]);
+    const unit = (retryInMatch[2] || 's').toLowerCase();
+    if (Number.isFinite(val) && val > 0) {
+      const secs = unit === 'ms' ? Math.ceil(val / 1000) : Math.ceil(val);
+      return Math.max(4, Math.min(65, secs));
+    }
+  }
+  const retryDelayMatch = raw.match(/retryDelay["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)s/i);
+  if (retryDelayMatch) {
+    const secs = Math.ceil(parseFloat(retryDelayMatch[1]));
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.max(4, Math.min(65, secs));
+    }
+  }
+  return null;
+}
+
 function analyzeServerGeminiError(errOrMsg: any): {
   isQuotaError: boolean;
+  isRateLimit: boolean;
+  isHardQuotaExhausted: boolean;
+  retryAfterSeconds: number;
   isAuthError: boolean;
   message: string;
 } {
@@ -276,7 +300,8 @@ function analyzeServerGeminiError(errOrMsg: any): {
     typeof errOrMsg === 'string'
       ? errOrMsg
       : errOrMsg?.message || errOrMsg?.error || JSON.stringify(errOrMsg || '');
-  const lower = String(raw).toLowerCase();
+  const rawStr = String(raw || '');
+  const lower = rawStr.toLowerCase();
 
   const isQuotaError =
     lower.includes('429') ||
@@ -288,11 +313,61 @@ function analyzeServerGeminiError(errOrMsg: any): {
     lower.includes('billing');
 
   if (isQuotaError) {
+    const parsedRetry = parseRetryDelaySecondsServer(rawStr);
+    const isZeroLimit =
+      /\blimit:\s*0\b/i.test(rawStr) ||
+      lower.includes('quota_limit_value":"0"') ||
+      lower.includes('quota_limit_value": "0"');
+    const isDailyLimit =
+      lower.includes('perday') ||
+      lower.includes('per_day') ||
+      lower.includes('requestsperday') ||
+      lower.includes('daily limit') ||
+      lower.includes('generate_requests_per_model_per_day');
+    const isPerMinuteLimit =
+      lower.includes('perminute') ||
+      lower.includes('per_minute') ||
+      lower.includes('requestsperminute') ||
+      lower.includes('tokensperminute') ||
+      lower.includes('rate limit') ||
+      lower.includes('too many requests') ||
+      parsedRetry !== null;
+
+    const isHardQuotaExhausted = isZeroLimit || (isDailyLimit && !isPerMinuteLimit);
+    const isRateLimit = !isHardQuotaExhausted;
+    const retryAfterSeconds = parsedRetry ?? (isRateLimit ? 15 : 0);
+
+    if (isZeroLimit) {
+      return {
+        isQuotaError: true,
+        isRateLimit: false,
+        isHardQuotaExhausted: true,
+        retryAfterSeconds: 0,
+        isAuthError: false,
+        message:
+          '⚠️ KHÓA GEMINI API CÓ HẠN MỨC = 0 (Limit: 0 / 429): Dự án Google Cloud chứa khóa API này hiện chưa được cấp hạn mức miễn phí cho model gemini-3-flash-preview (thường gặp khi tạo key trên tài khoản/dự án mới chưa bật Free Tier hoặc bị hạn chế vùng). Hãy tạo API Key ở một tài khoản/dự án Google AI Studio mới hoặc bật Billing, rồi nhập vào mục "Cài Đặt API Key"!',
+      };
+    }
+
+    if (isHardQuotaExhausted) {
+      return {
+        isQuotaError: true,
+        isRateLimit: false,
+        isHardQuotaExhausted: true,
+        retryAfterSeconds: 0,
+        isAuthError: false,
+        message:
+          '⚠️ LỖI HẾT HẠN MỨC NGÀY (DAILY QUOTA / 429): Khóa API Gemini hiện tại đã dùng hết hạn mức miễn phí trong ngày (RPD). Vui lòng bấm "Cài Đặt API Key" để THAY ĐỔI API KEY GEMINI mới (hoặc chờ qua ngày mới)!',
+      };
+    }
+
     return {
       isQuotaError: true,
+      isRateLimit: true,
+      isHardQuotaExhausted: false,
+      retryAfterSeconds,
       isAuthError: false,
-      message:
-        '⚠️ LỖI HẾT HẠN MỨC (QUOTA) GEMINI API KEY: Khóa API Gemini hiện tại đã hết hạn mức sử dụng (Quota Exhausted / 429). Vui lòng bấm "Cài Đặt API Key" để THAY ĐỔI API KEY GEMINI mới! (Hệ thống tuyệt đối không tự ý tạo câu hỏi ngẫu nhiên).',
+      message: `⏳ ĐANG VƯỢT GIỚI HẠN TỐC ĐỘ THEO PHÚT (RPM/TPM 429): API miễn phí Google giới hạn số lượt gọi mỗi phút. Vui lòng đợi khoảng ${retryAfterSeconds} giây rồi thử lại (hoặc bấm "Cài Đặt API Key" để đổi khóa có hạn mức cao hơn).`,
     };
   }
 
@@ -306,6 +381,9 @@ function analyzeServerGeminiError(errOrMsg: any): {
   if (isAuthError) {
     return {
       isQuotaError: false,
+      isRateLimit: false,
+      isHardQuotaExhausted: false,
+      retryAfterSeconds: 0,
       isAuthError: true,
       message:
         '🔑 LỖI KHÓA GEMINI API KEY: Khóa API không hợp lệ hoặc đã bị thu hồi. Vui lòng bấm "Cài Đặt API Key" để nhập API KEY GEMINI mới!',
@@ -314,8 +392,11 @@ function analyzeServerGeminiError(errOrMsg: any): {
 
   return {
     isQuotaError: false,
+    isRateLimit: false,
+    isHardQuotaExhausted: false,
+    retryAfterSeconds: 0,
     isAuthError: false,
-    message: raw || 'Lỗi xử lý Gemini API (gemini-3-flash-preview) trên Vercel Serverless Function',
+    message: rawStr || 'Lỗi xử lý Gemini API (gemini-3-flash-preview) trên Vercel Serverless Function',
   };
 }
 
@@ -361,8 +442,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       apiKey: bodyApiKey,
     } = req.body || {};
 
-    const customKey = (req.headers['x-gemini-api-key'] as string) || bodyApiKey;
-    const activeApiKey = (customKey || process.env.GEMINI_API_KEY || '').trim();
+    const customKey = String((req.headers['x-gemini-api-key'] as string) || bodyApiKey || '').replace(/\s+/g, '');
+    const activeApiKey = (customKey || String(process.env.GEMINI_API_KEY || '').replace(/\s+/g, '')).trim();
 
     if (!activeApiKey) {
       return res.status(200).json({
@@ -403,6 +484,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             return res.status(200).json({
               success: false,
               isQuotaError: analysis.isQuotaError,
+              isRateLimit: analysis.isRateLimit,
+              isHardQuotaExhausted: analysis.isHardQuotaExhausted,
+              retryAfterSeconds: analysis.retryAfterSeconds,
               isAuthError: analysis.isAuthError,
               message: analysis.message,
             });
@@ -413,6 +497,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(200).json({
         success: false,
         isQuotaError: finalAnalysis.isQuotaError,
+        isRateLimit: finalAnalysis.isRateLimit,
+        isHardQuotaExhausted: finalAnalysis.isHardQuotaExhausted,
+        retryAfterSeconds: finalAnalysis.retryAfterSeconds,
         isAuthError: finalAnalysis.isAuthError,
         message: finalAnalysis.message,
       });
@@ -1134,6 +1221,9 @@ Hãy đọc kỹ toàn bộ các trang hình ảnh và văn bản của bài h�
     return res.status(200).json({
       success: false,
       isQuotaError: analysis.isQuotaError,
+      isRateLimit: analysis.isRateLimit,
+      isHardQuotaExhausted: analysis.isHardQuotaExhausted,
+      retryAfterSeconds: analysis.retryAfterSeconds,
       isAuthError: analysis.isAuthError,
       error: analysis.message,
       message: analysis.message,

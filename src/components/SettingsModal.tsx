@@ -52,9 +52,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   if (!isOpen) return null;
 
   const handleSave = () => {
-    saveStoredApiKey(apiKeyInput);
+    const cleanInput = apiKeyInput.replace(/\s+/g, '').trim();
+    saveStoredApiKey(cleanInput);
     const updated = getStoredApiKey();
     setStoredKey(updated);
+    setApiKeyInput(updated);
+    setTestResult(null);
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3000);
   };
@@ -68,7 +71,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   };
 
   const handleTest = async () => {
-    const keyToTest = apiKeyInput.trim() || storedKey;
+    const keyToTest = apiKeyInput.replace(/\s+/g, '').trim() || storedKey;
     if (!keyToTest) {
       setTestResult({ success: false, message: 'Vui lòng nhập khóa API trước khi kiểm tra!' });
       return;
@@ -76,6 +79,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     setIsTesting(true);
     setTestResult(null);
     const result = await testGeminiApiKey(keyToTest);
+    if (result.success) {
+      // Tự động lưu khóa API ngay khi kiểm tra thành công để tránh tình trạng quên bấm Lưu và vẫn dùng khóa cũ!
+      saveStoredApiKey(keyToTest);
+      const updated = getStoredApiKey();
+      setStoredKey(updated);
+      setApiKeyInput(updated);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 3500);
+    }
     setTestResult(result);
     setIsTesting(false);
   };

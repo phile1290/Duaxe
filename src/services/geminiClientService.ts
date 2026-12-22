@@ -7,6 +7,7 @@ import {
 import {
   preparePdfLessonForGemini,
   extractTeacherQuizFromPdf,
+  fetchGeminiApiWithRateLimitRetry,
   PdfPageImagePart,
 } from './pdfProcessorService';
 
@@ -36,7 +37,7 @@ export const STABLE_GEMINI_MODELS = ['gemini-3-flash-preview'];
 export function getStoredGeminiApiKey(): string {
   try {
     for (const k of LEGACY_API_KEY_STORAGE_KEYS) {
-      const val = (localStorage.getItem(k) || '').trim();
+      const val = (localStorage.getItem(k) || '').replace(/\s+/g, '').trim();
       if (val) return val;
     }
     return '';
@@ -51,8 +52,12 @@ export function getStoredApiKey(): string {
 
 export function saveGeminiApiKey(apiKey: string): void {
   try {
-    const clean = apiKey.trim();
+    const clean = String(apiKey || '').replace(/\s+/g, '').trim();
     if (clean) {
+      // Xóa sạch mọi khóa cũ ở các slot legacy để không bao giờ bị đọc nhầm khóa cũ đã hết hạn mức
+      for (const k of LEGACY_API_KEY_STORAGE_KEYS) {
+        localStorage.removeItem(k);
+      }
       localStorage.setItem(GEMINI_API_KEY_STORAGE_KEY, clean);
       localStorage.setItem('gemini_api_key', clean);
       fetch('/api/storage/sync', {
@@ -63,7 +68,8 @@ export function saveGeminiApiKey(apiKey: string): void {
             [GEMINI_API_KEY_STORAGE_KEY]: clean,
             gemini_api_key: clean,
           },
-          forceOverwriteKeys: [GEMINI_API_KEY_STORAGE_KEY, 'gemini_api_key'],
+          deletedKeys: ['forest_climb_gemini_api_key', 'GEMINI_API_KEY'],
+          forceOverwriteKeys: LEGACY_API_KEY_STORAGE_KEYS,
         }),
       }).catch(() => {});
     } else {
@@ -78,6 +84,12 @@ export function saveGeminiApiKey(apiKey: string): void {
           forceOverwriteKeys: LEGACY_API_KEY_STORAGE_KEYS,
         }),
       }).catch(() => {});
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('gemini-api-key-updated', { detail: { hasKey: Boolean(clean) } })
+      );
     }
   } catch (e) {
     console.error('Failed to save API Key to localStorage:', e);
@@ -94,7 +106,8 @@ export function hasConfiguredGeminiApiKey(): boolean {
 
 /**
  * Kiểm tra xem lỗi trả về từ Gemini API có phải là lỗi hết hạn mức (QUOTA / 429 / RESOURCE_EXHAUSTED)
- * hoặc lỗi khóa API không hợp lệ hay không.
+ * hoặc lỗi khóa API không hợp lệ hay không, đồng thời bảo toàn nguyên thông điệp chẩn đoán chi tiết từ máy chủ
+ * (phân biệt rõ giới hạn tốc độ RPM/TPM, hết hạn mức ngày RPD, hay dự án bị Limit: 0).
  */
 export function analyzeGeminiError(errOrMsg: any): {
   isQuotaError: boolean;
@@ -105,7 +118,11 @@ export function analyzeGeminiError(errOrMsg: any): {
     typeof errOrMsg === 'string'
       ? errOrMsg
       : errOrMsg?.message || errOrMsg?.error || JSON.stringify(errOrMsg || '');
-  const lower = String(raw).toLowerCase();
+  const rawStr = String(raw || '').trim();
+  const lower = rawStr.toLowerCase();
+
+  const alreadyHasDetailedDiagnostic =
+    rawStr.startsWith('⚠️') || rawStr.startsWith('⏳') || rawStr.startsWith('🔑');
 
   const isQuotaError =
     lower.includes('429') ||
@@ -114,14 +131,17 @@ export function analyzeGeminiError(errOrMsg: any): {
     lower.includes('rate limit') ||
     lower.includes('too many requests') ||
     lower.includes('exceeded your current quota') ||
-    lower.includes('billing');
+    lower.includes('billing') ||
+    lower.includes('hạn mức') ||
+    lower.includes('giới hạn tốc độ');
 
   if (isQuotaError) {
     return {
       isQuotaError: true,
       isAuthError: false,
-      formattedMessage:
-        '⚠️ LỖI HẾT HẠN MỨC (QUOTA) GEMINI API KEY: Khóa API Gemini hiện tại đã hết hạn mức sử dụng (Quota Exhausted / 429). Vui lòng thay đổi sang API KEY GEMINI mới trong mục "Cài Đặt API Key"! (Hệ thống tuyệt đối không tự ý tạo câu hỏi ngẫu nhiên).',
+      formattedMessage: alreadyHasDetailedDiagnostic
+        ? rawStr
+        : '⚠️ LỖI HẾT HẠN MỨC (QUOTA) GEMINI API KEY: Khóa API Gemini hiện tại đã gặp giới hạn hạn mức (Quota Exhausted / 429). Vui lòng đợi vài giây rồi thử lại hoặc thay đổi sang API KEY GEMINI mới trong mục "Cài Đặt API Key"!',
     };
   }
 
@@ -138,8 +158,9 @@ export function analyzeGeminiError(errOrMsg: any): {
     return {
       isQuotaError: false,
       isAuthError: true,
-      formattedMessage:
-        '🔑 LỖI KHÓA GEMINI API KEY: Khóa API chưa được cấu hình hoặc không hợp lệ. Vui lòng bấm "Cài Đặt API Key" để nhập hoặc thay đổi API KEY GEMINI mới!',
+      formattedMessage: alreadyHasDetailedDiagnostic
+        ? rawStr
+        : '🔑 LỖI KHÓA GEMINI API KEY: Khóa API chưa được cấu hình hoặc không hợp lệ. Vui lòng bấm "Cài Đặt API Key" để nhập hoặc thay đổi API KEY GEMINI mới!',
     };
   }
 
@@ -147,7 +168,7 @@ export function analyzeGeminiError(errOrMsg: any): {
     isQuotaError: false,
     isAuthError: false,
     formattedMessage:
-      raw ||
+      rawStr ||
       'Không thể tạo bộ câu hỏi từ Gemini AI. Vui lòng kiểm tra kết nối hoặc thay đổi API KEY GEMINI trong mục Cài đặt.',
   };
 }
@@ -155,7 +176,7 @@ export function analyzeGeminiError(errOrMsg: any): {
 export async function testGeminiApiKey(
   apiKey: string
 ): Promise<{ success: boolean; message: string }> {
-  const cleanKey = (apiKey || '').trim();
+  const cleanKey = String(apiKey || '').replace(/\s+/g, '').trim();
   if (!cleanKey) {
     return { success: false, message: 'Khóa API đang để trống!' };
   }
@@ -746,10 +767,10 @@ export async function extractQuizWithGemini(params: {
       `AI Gemini (gemini-3-flash-preview) đang biên soạn ${params.questionCount} câu hỏi chuyên sâu từ nội dung bài "${effectiveLessonTitle.toUpperCase()}"...`
     );
 
-    const response = await fetch('/api/gemini/extract-quiz', {
-      method: 'POST',
+    const apiResult = await fetchGeminiApiWithRateLimitRetry({
+      url: '/api/gemini/extract-quiz',
       headers,
-      body: JSON.stringify({
+      body: {
         lessonTitle: effectiveLessonTitle,
         originalUserLessonInput: params.lessonTitle,
         resolvedLessonTitleFromToc,
@@ -763,12 +784,15 @@ export async function extractQuizWithGemini(params: {
         pdfBase64: inlineSmallPdfBase64,
         excludeQuestions: params.excludeQuestions,
         apiKey: userKey || undefined,
-      }),
+      },
+      maxRetries: 3,
+      contextLabel: 'biên soạn bộ câu hỏi từ sách giáo khoa',
+      onStatusUpdate: params.onStatusUpdate,
     });
 
-    const result = await response.json().catch(() => null);
-    if (!response.ok && !result) {
-      throw new Error(`HTTP ${response.status}`);
+    const result = apiResult.payload;
+    if (!apiResult.ok && !result) {
+      throw new Error(`HTTP ${apiResult.status}`);
     }
 
     if (result?.success && Array.isArray(result.data?.questions) && result.data.questions.length > 0) {
@@ -793,7 +817,7 @@ export async function extractQuizWithGemini(params: {
     }
 
     const errAnalysis = analyzeGeminiError(
-      result?.message || result?.error || `HTTP ${response.status}`
+      result?.message || result?.error || `HTTP ${apiResult.status}`
     );
     return {
       success: false,
@@ -891,10 +915,10 @@ export async function summarizeLessonWithGemini(params: {
       `AI Gemini (gemini-3-flash-preview) đang tóm tắt bài "${effectiveLessonTitle.toUpperCase()}" ở mức độ Trung bình (đầy đủ 100% kiến thức trọng tâm, không bỏ sót kiến thức nào)...`
     );
 
-    const response = await fetch('/api/gemini/extract-quiz', {
-      method: 'POST',
+    const apiResult = await fetchGeminiApiWithRateLimitRetry({
+      url: '/api/gemini/extract-quiz',
       headers,
-      body: JSON.stringify({
+      body: {
         action: 'summarize-lesson',
         lessonTitle: effectiveLessonTitle,
         originalUserLessonInput: params.lessonTitle,
@@ -907,12 +931,15 @@ export async function summarizeLessonWithGemini(params: {
         pdfPageImages,
         pdfBase64: inlineSmallPdfBase64,
         apiKey: userKey || undefined,
-      }),
+      },
+      maxRetries: 3,
+      contextLabel: 'tóm tắt trọng tâm bài học',
+      onStatusUpdate: params.onStatusUpdate,
     });
 
-    const result = await response.json().catch(() => null);
-    if (!response.ok && !result) {
-      throw new Error(`HTTP ${response.status}`);
+    const result = apiResult.payload;
+    if (!apiResult.ok && !result) {
+      throw new Error(`HTTP ${apiResult.status}`);
     }
 
     if (result?.success && result.data) {
@@ -950,7 +977,7 @@ export async function summarizeLessonWithGemini(params: {
     }
 
     const errAnalysis = analyzeGeminiError(
-      result?.message || result?.error || `HTTP ${response.status}`
+      result?.message || result?.error || `HTTP ${apiResult.status}`
     );
     return {
       success: false,
